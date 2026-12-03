@@ -1,5 +1,6 @@
 """Dependency probing and worker cleanup must not fail once per library track."""
-from queue import Empty
+import os
+import time
 from unittest.mock import Mock, patch
 
 import pytest
@@ -14,31 +15,36 @@ def test_vi_probes_actual_algorithm(returncode, available):
         assert 'TensorflowPredictMusiCNN' in run.call_args.args[0][-1]
 
 
-@pytest.mark.parametrize('mode', ['success', 'crash', 'timeout', 'interrupt'])
-def test_worker_resources_closed(mode):
-    process, queue = Mock(), Mock()
-    process.exitcode = 1
-    process.is_alive.return_value = mode == 'timeout'
-    result = {'synapse': ('ok', {'bpm': 120}), 'vi': None}
-    queue.get.return_value = result
-    if mode == 'crash':
-        queue.get.side_effect = Empty
-    if mode == 'interrupt':
-        process.join.side_effect = [KeyboardInterrupt, None]
-    with patch('multiprocessing.Process', return_value=process), patch('multiprocessing.Queue', return_value=queue):
-        if mode == 'interrupt':
-            with pytest.raises(KeyboardInterrupt):
-                analysis.analyze_one('test.mp3')
-        else:
-            actual = analysis.analyze_one('test.mp3')
-            if mode == 'success':
-                assert actual == result
-            else:
-                assert actual['synapse'][0] == 'error'
-                assert actual['vi'] is None
-    process.close.assert_called_once()
-    queue.close.assert_called_once()
-    queue.join_thread.assert_called_once()
-    if mode == 'timeout':
-        process.terminate.assert_called_once()
-        process.kill.assert_called_once()
+def _test_worker(connection):
+    with connection:
+        while True:
+            try:
+                filepath, _, _ = connection.recv()
+            except EOFError:
+                return
+            if filepath == "crash":
+                os._exit(42)
+            if filepath == "hang":
+                time.sleep(30)
+            connection.send({"synapse": ("ok", os.getpid()), "vi": None})
+
+
+@pytest.mark.parametrize(("bad_track", "error"), [
+    ("crash", "exited"),
+    ("hang", "exceeded"),
+])
+def test_reuses_worker_and_recovers_from_failure(monkeypatch, bad_track, error):
+    monkeypatch.setattr(analysis, "_analysis_worker", _test_worker)
+    with analysis.AnalysisWorker() as worker:
+        first = worker.analyze("first", timeout=10)
+        assert first["synapse"][0] == "ok"
+        assert worker.analyze("second") == first
+        failed = worker.analyze(bad_track, timeout=0.25)
+        assert failed["synapse"][0] == "error"
+        assert error in failed["synapse"][1]
+        assert failed["vi"] is None
+        recovered = worker.analyze("third", timeout=10)
+        assert recovered["synapse"][0] == "ok"
+        assert recovered != first
+        process = worker._process
+    assert process._closed

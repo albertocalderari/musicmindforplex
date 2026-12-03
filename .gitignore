@@ -10,6 +10,8 @@ config.py
 *.db
 *.db-wal
 *.db-shm
+*.for-you.lock
+*.lastfm.lock
 
 # Logs
 *.log

@@ -18,6 +18,7 @@ TABLES = {
     "track_audio_features",
     "synapse_errors",
     "query_log",
+    "for_you_runs",
     "lastfm_scrobbles",
     "lastfm_loved",
     "lastfm_meta",

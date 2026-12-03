@@ -20,6 +20,7 @@ Type "late night psychedelic soul" and get a playlist. Ask for an upbeat running
 
 ## What it does
 
+- **For You** — 30 personal song recommendations, refreshed in the same Plex playlist every day at midnight. Combines listening history, listening anniversaries, today's date, historical events, and current news.
 - Natural language playlists — "quiet and watery", "garagy grungy rock", "sunny day driving with the windows down". OpenAI expands your prompt into specific music tags and scores your library against them.
 - **Synapse — real audio analysis.** Measures tempo (BPM), musical key, and danceability from the actual audio of every track using Essentia, the open-source audio analysis library from the Music Technology Group at Universitat Pompeu Fabra. Deterministic signal processing on your own hardware — no cloud, no guessing. Resumable background runs with time estimates measured on your machine.
 - **BPM and Danceability filters** on the playlist generator — powered by Synapse's measured data.
@@ -38,6 +39,67 @@ Type "late night psychedelic soul" and get a playlist. Ask for an upbeat running
 - DB query console — run any SELECT query against your music database directly from the browser.
 
 ---
+
+## Daily For You playlist
+
+The web server automatically refreshes **For You** with exactly 30 songs at
+**00:00 Europe/London**, including daylight-saving changes. Restart MusicMind
+after upgrading to start the scheduler. Keep the server running overnight;
+if it was offline at midnight, it creates today's picks when it starts again.
+The same Plex playlist is updated in place, so Plexamp favourites keep working.
+
+Picks use your library, ratings, and imported Plex, Last.fm, and iTunes listening
+history, including listening anniversaries. Each run first refreshes Plex history
+for the selected account. Last.fm automatically syncs at startup and every hour
+while MusicMind is running, when its API key and username are configured. Import updated
+iTunes exports to include new listening from that source. "Past events" means
+historical events on this calendar date, alongside your listening anniversaries.
+[BBC News headlines](https://feeds.bbci.co.uk/news/rss.xml) and
+[Wikipedia's On This Day events](https://www.mediawiki.org/wiki/Wikifeeds/en)
+provide current and historical context. OpenAI selects from eligible songs you
+already own; the playlist description includes reasons and source links.
+Candidate metadata and a summary of your listening taste are sent to your
+configured OpenAI account, using its normal API billing.
+
+Songs from yesterday are excluded, and songs picked in the last 30 days are
+excluded whenever enough others remain. Smaller libraries reuse older picks
+first. You need at least 60 distinct songs to supply 30 different songs on
+consecutive days. Alternate copies of the same artist/title count as one song.
+If fewer than 30 eligible songs are available or Plex fails, the previous
+playlist stays available and the scheduler retries every five minutes. Failed
+publication retries the saved picks; restarting does not generate extra daily
+recommendations. Missing feeds or an unavailable AI service fall back to
+personal listening picks, clearly labelled in the playlist description.
+
+Optional settings in `config.py` (or environment variables):
+
+```python
+FOR_YOU_ENABLED = True
+FOR_YOU_TIMEZONE = "Europe/London"
+FOR_YOU_ACCOUNT_ID = 1  # Plex server owner; use your local account ID
+FOR_YOU_MODEL = "gpt-4o-mini"
+```
+
+The Plex token determines whose playlist is created. Use a token belonging to
+the intended listener and set the matching local account ID for Plex history.
+
+To preview or run today's picks manually:
+
+```bash
+uv run musicmind for-you --dry-run
+uv run musicmind for-you
+```
+
+Scheduling runs in a background thread inside the MusicMind server process.
+The scheduler uses a shared database lock and daily record to coordinate
+multiple server workers or manual runs. Set `FOR_YOU_ENABLED=False` to disable
+automatic refresh.
+
+Hourly Last.fm sync also runs in the server process, using the same lock as
+manual sync and Full Sync to prevent overlaps. Successful syncs are recorded
+so multiple web workers sync only once per hour. Failures retry after five
+minutes. Set `LASTFM_HOURLY_ENABLED=False` in `config.py` or the environment to
+disable automatic Last.fm updates.
 
 ## Requirements
 

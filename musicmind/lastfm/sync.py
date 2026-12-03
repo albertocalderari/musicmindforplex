@@ -8,17 +8,19 @@ Subsequent runs: only pulls new scrobbles since last sync.
 """
 
 import sqlite3
+import fcntl
+import threading
+import urllib.parse
 import urllib.request
 import json
 import time
-import os
 import sys
 from datetime import datetime
 from config import DB_PATH, LASTFM_KEY, LASTFM_USER
 
 API_KEY = LASTFM_KEY
 USERNAME = LASTFM_USER
-API_BASE = "http://ws.audioscrobbler.com/2.0/"
+API_BASE = "https://ws.audioscrobbler.com/2.0/"
 
 REMATCH_INTERVAL_SECONDS = 24 * 3600  # full unmatched-backlog rescan
 # runs at most once per day --
@@ -75,7 +77,7 @@ def api_call(params):
             data = json.loads(urllib.request.urlopen(url, timeout=10).read())
             return data
         except Exception as e:
-            print(f"  API error (attempt {attempt + 1}): {e}")
+            print(f"  API error (attempt {attempt + 1}): {type(e).__name__}")
             time.sleep(2)
     return None
 
@@ -322,9 +324,7 @@ def sync_scrobbles(conn):
 
         data = api_call(params)
         if not data or "recenttracks" not in data:
-            print(f"  Page {page} failed, skipping.")
-            page += 1
-            continue
+            raise RuntimeError(f"Last.fm scrobble page {page} failed; cursor unchanged.")
 
         tracks = data["recenttracks"]["track"]
         attr = data["recenttracks"]["@attr"]
@@ -350,17 +350,18 @@ def sync_scrobbles(conn):
 
             rk = match_track(conn, artist, title)
 
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO lastfm_scrobbles (timestamp, artist, title, album, rating_key, matched)
-                VALUES (?, ?, ?, ?, ?, ?)
+                SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+                    SELECT 1 FROM lastfm_scrobbles WHERE timestamp=? AND artist=? AND title=?)
             """,
-                (ts, artist, title, album, rk, 1 if rk else 0),
+                (ts, artist, title, album, rk, 1 if rk else 0, ts, artist, title),
             )
 
-            inserted += 1
+            inserted += cursor.rowcount
             if rk:
-                matched += 1
+                matched += cursor.rowcount
 
         conn.commit()
 
@@ -384,10 +385,8 @@ def sync_loved(conn):
 
     print("\nPulling loved tracks...")
 
-    # Clear existing loved tracks and re-pull fresh
-    conn.execute("DELETE FROM lastfm_loved")
-    conn.commit()
-
+    # Fetch every page before replacing the saved loved tracks.
+    rows = []
     page = 1
     total_pages = 1
     inserted = 0
@@ -404,8 +403,7 @@ def sync_loved(conn):
         )
 
         if not data or "lovedtracks" not in data:
-            page += 1
-            continue
+            raise RuntimeError(f"Last.fm loved-track page {page} failed; saved loved tracks retained.")
 
         tracks = data["lovedtracks"]["track"]
         total_pages = int(data["lovedtracks"]["@attr"]["totalPages"])
@@ -416,22 +414,19 @@ def sync_loved(conn):
             title = track["name"]
             rk = match_track(conn, artist, title)
 
-            conn.execute(
-                """
-                INSERT INTO lastfm_loved (timestamp, artist, title, rating_key, matched)
-                VALUES (?, ?, ?, ?, ?)
-            """,
-                (ts, artist, title, rk, 1 if rk else 0),
-            )
+            rows.append((ts, artist, title, rk, 1 if rk else 0))
 
             inserted += 1
             if rk:
                 matched += 1
 
-        conn.commit()
         page += 1
         time.sleep(0.25)
 
+    with conn:
+        conn.execute("DELETE FROM lastfm_loved")
+        conn.executemany("""INSERT INTO lastfm_loved (timestamp, artist, title, rating_key, matched)
+            VALUES (?, ?, ?, ?, ?)""", rows)
     print(f"Loved tracks done. {inserted} pulled, {matched} matched to local tracks.")
     return inserted, matched
 
@@ -472,59 +467,30 @@ def update_loved_ratings(conn):
     print(f"Set 5-star rating for {updated} loved tracks.")
 
 
-from musicmind.paths import PROJECT_ROOT
-
-LOCK_FILE = str(PROJECT_ROOT / "lastfm_sync.lock")
-
-
-def is_lastfm_sync_process_alive(pid):
-    """
-    Same proven pattern as synapse_analyze.py's process-liveness check
-    -- checks /proc/<pid> existence and confirms the cmdline actually
-    still mentions sync.py, not just that SOME process exists
-    at that PID number (which could have been reassigned since).
-
-    Found real (July 2026): sync.py had NO lock protection at
-    all -- a manually-started run and Full Sync's own internal
-    sync.py step collided, both writing to the same database
-    concurrently, and the resulting lock contention crashed a THIRD,
-    unrelated script (mb_enrich_artists.py) that happened to run
-    right after in the same Full Sync pipeline.
-    """
-    try:
-        pid = int(pid)
-    except (ValueError, TypeError):
-        return False
-
-    proc_dir = f"/proc/{pid}"
-    if not os.path.exists(proc_dir):
-        return False
-
-    try:
-        with open(f"{proc_dir}/cmdline", "rb") as f:
-            cmdline = f.read().decode("utf-8", errors="ignore")
-        return "musicmind.lastfm.sync" in cmdline
-    except (OSError, IOError):
-        return False
+LOCK_FILE = str(DB_PATH) + ".lastfm.lock"
+_lock_state = threading.local()
 
 
 def acquire_lock():
-    """Prevents two real sync.py runs (e.g. one manual, one via
-    Full Sync) from executing simultaneously. Returns True if lock
-    acquired, False if another run is genuinely still active."""
-    if os.path.exists(LOCK_FILE):
-        with open(LOCK_FILE) as f:
-            old_pid = f.read().strip()
-        if is_lastfm_sync_process_alive(old_pid):
-            return False
-    with open(LOCK_FILE, "w") as f:
-        f.write(str(os.getpid()))
+    """Coordinate scheduled threads, manual syncs and Full Sync atomically."""
+    if getattr(_lock_state, "handle", None) is not None:
+        return False
+    handle = open(LOCK_FILE, "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return False
+    _lock_state.handle = handle
     return True
 
 
 def release_lock():
-    if os.path.exists(LOCK_FILE):
-        os.remove(LOCK_FILE)
+    handle = getattr(_lock_state, "handle", None)
+    if handle is not None:
+        handle.close()  # Closing releases the OS lock, including after a crash.
+        _lock_state.handle = None
+    # Keep the lock inode: unlinking would let another process bypass a holder.
 
 
 def print_stats(conn):
@@ -561,17 +527,15 @@ def print_stats(conn):
         print(f"  {row[0]}  {row[1]:6d} plays")
 
 
-def main():
-    import urllib.parse
-
-    force_rematch = "--rematch" in sys.argv
+def run_sync(*, force_rematch=False, scheduled=False):
+    """Run directly in the caller's process; scheduled calls coalesce by hour."""
     print("MusicMind for Plex - Last.fm Sync")
     print("=" * 40)
 
     if not LASTFM_KEY or not LASTFM_USER:
         print("Last.fm credentials not set in config.py — skipping.")
         print("(This is optional. Set LASTFM_KEY and LASTFM_USER to enable.)")
-        return
+        return "disabled"
 
     # Lock: prevents a manually-started run from colliding with Full
     # Sync's own internal sync.py step (found real, July 2026
@@ -580,12 +544,15 @@ def main():
     # Sync pipeline while a manual run was still active).
     if not acquire_lock():
         print("❌ Another Last.fm sync is already in progress.")
-        print("   Check with: ps aux | grep lastfm_sync")
-        return
+        return "busy"
 
+    conn = None
     try:
         conn = sqlite3.connect(DB_PATH, timeout=30)
         init_tables(conn)
+        completed = conn.execute("SELECT value FROM lastfm_meta WHERE key='last_completed_sync'").fetchone()
+        if scheduled and completed and float(completed[0]) >= int(time.time() // 3600) * 3600:
+            return "completed"
         sync_scrobbles(conn)
         sync_loved(conn)
 
@@ -611,11 +578,20 @@ def main():
 
         update_play_counts(conn)
         update_loved_ratings(conn)
+        conn.execute("INSERT OR REPLACE INTO lastfm_meta(key,value) VALUES ('last_completed_sync',?)",
+                     (str(time.time()),))
+        conn.commit()
         print_stats(conn)
-        conn.close()
         print("\nDone.")
+        return "completed"
     finally:
+        if conn is not None:
+            conn.close()
         release_lock()
+
+
+def main():
+    return run_sync(force_rematch="--rematch" in sys.argv)
 
 
 if __name__ == "__main__":

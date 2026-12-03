@@ -34,6 +34,14 @@ def _legacy(method: str, path: str, payload: dict | None = None) -> dict:
         return data if data is not None else {}
 
 
+def format_bpm(value) -> str:
+    return f"{value:.0f}" if value is not None else "—"
+
+
+def tracks_for_display(tracks: list[dict]) -> list[dict]:
+    return [{**track, "bpm_display": format_bpm(track.get("bpm"))} for track in tracks]
+
+
 def _query_logs() -> list[dict]:
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         rows = conn.execute(
@@ -354,7 +362,7 @@ class UI(rx.State):
             payload = {**self.filters, "prompt": self.prompt, "buckets": self.buckets,
                        "unplayed": self.unplayed, "instrumental": self.instrumental}
             result = await asyncio.to_thread(_legacy, "POST", "/preview", payload)
-            self.tracks = result.get("tracks", [])
+            self.tracks = tracks_for_display(result.get("tracks", []))
             self.has_searched = True
             self.tags = result.get("tags", [])
             self.missing = []
@@ -387,7 +395,7 @@ class UI(rx.State):
                        "max_per_artist": self.filters.get("max_per_artist", "1"),
                        "order": self.filters.get("order", "BPM flow")}
             result = await asyncio.to_thread(_legacy, "POST", "/based-on", payload)
-            self.tracks = result.get("tracks", [])
+            self.tracks = tracks_for_display(result.get("tracks", []))
             self.has_searched = True
             self.tags = [f"Based on: {seed.get('label', '')}"]
             self.message = f"{len(self.tracks)} similar tracks"
@@ -405,7 +413,7 @@ class UI(rx.State):
                 "date": self.on_this_day, "limit": self.filters.get("limit", "30"),
                 "max_per_artist": self.filters.get("max_per_artist", "1"),
                 "order": self.filters.get("order", "BPM flow")})
-            self.tracks = result.get("tracks", [])
+            self.tracks = tracks_for_display(result.get("tracks", []))
             self.has_searched = True
             self.missing = result.get("missing", [])
             self.tags = [result.get("search_term", "")]
@@ -735,7 +743,7 @@ class UI(rx.State):
             self.audit_tracks = [
                 {"number": str(index), "title": track.get("title") or "Untitled",
                  "artist": track.get("artist") or "Unknown artist",
-                 "bpm": str(track["bpm"]) if track.get("bpm") is not None else "—",
+                 "bpm": format_bpm(track.get("bpm")),
                  "danceability": str(track["danceability"]) if track.get("danceability") is not None else "—",
                  "voice": f'{track["p_voice"]:.0%}' if track.get("p_voice") is not None else "—",
                  "verdict": track.get("vi_verdict") or "Not analyzed"}

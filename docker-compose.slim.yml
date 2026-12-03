@@ -40,7 +40,11 @@ services:
       - OPENAI_KEY=${OPENAI_KEY}
       - LASTFM_KEY=${LASTFM_KEY:-}
       - LASTFM_USER=${LASTFM_USER:-}
+      - LASTFM_HOURLY_ENABLED=${LASTFM_HOURLY_ENABLED:-true}
       - PATH_MAP_JSON=${PATH_MAP_JSON:-{}}
+      - FOR_YOU_ENABLED=${FOR_YOU_ENABLED:-true}
+      - FOR_YOU_TIMEZONE=${FOR_YOU_TIMEZONE:-Europe/London}
+      - FOR_YOU_ACCOUNT_ID=${FOR_YOU_ACCOUNT_ID:-1}
     volumes:
       - musicmind_slim_data:/app/data
       # This app reads whatever file path Plex ITSELF reports for

@@ -1,0 +1,324 @@
+"""Daily picks, repeat prevention, publication recovery and midnight scheduling."""
+
+from datetime import datetime, timezone
+import json
+import sqlite3
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from musicmind import for_you
+from musicmind.db.schema import init_all
+
+
+NOW = datetime(2026, 12, 3, 0, 0, tzinfo=ZoneInfo("Europe/London"))
+
+
+@pytest.fixture
+def database(tmp_path):
+    path = tmp_path / "musicmind.db"
+    with sqlite3.connect(path) as conn:
+        init_all(conn)
+        conn.executemany("""INSERT INTO tracks
+            (rating_key,title,artist,album,play_count,user_rating,genre)
+            VALUES (?,?,?,'Album',?,?,?)""",
+            [(str(i), f"Song {i}", f"Artist {i % 5}", i * 2, 8 if i % 3 == 0 else 0, "soul")
+             for i in range(1, 241)])
+    return str(path)
+
+
+@pytest.fixture
+def context():
+    return {"date": "Thursday, 03 December 2026", "timezone": "Europe/London",
+            "news": [{"title": "A headline", "url": "https://bbc.co.uk/news/one"}],
+            "events": [{"year": 1967, "text": "An event", "url": "https://en.wikipedia.org/wiki/Event"}],
+            "unavailable": []}
+
+
+def client_for(choices):
+    client = Mock()
+    client.chat.completions.create.return_value.choices = [
+        SimpleNamespace(message=SimpleNamespace(content=json.dumps({"tracks": choices})))]
+    return client
+
+
+def choice(key, source=None):
+    return {"rating_key": str(key), "reason": "A connection to this day in 1967.", "source_url": source}
+
+
+def daily_choices(context):
+    return [choice(1, context["news"][0]["url"]),
+            choice(2, context["events"][0]["url"]),
+            *[choice(i) for i in range(3, 31)]]
+
+
+def payload(keys, day="2026-12-03"):
+    return {"day": day, "timezone": "Europe/London", "context": {"unavailable": []},
+            "tracks": [{"rating_key": str(k), "artist": f"Artist {k % 5}", "title": f"Song {k}",
+                        "reason": "A reason", "source_url": None} for k in keys]}
+
+
+def test_no_repeats_or_alternate_copies_in_next_day_pool(database):
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO tracks(rating_key,title,artist) VALUES ('copy','Song 1','Artist 1')")
+        conn.execute("INSERT INTO for_you_runs VALUES (?,'completed',?,NULL)",
+                     ("2026-12-02", json.dumps(payload([1, 2, 3], "2026-12-02"))))
+        pool, _ = for_you.candidates(conn, NOW)
+    assert not {"1", "2", "3", "copy"} & {t["rating_key"] for t in pool}
+    assert len({_identity(t) for t in pool}) == len(pool)
+
+
+def _identity(track):
+    return track["artist"].casefold(), track["title"].casefold()
+
+
+def test_30_day_freshness_and_reuse_oldest_when_catalog_exhausted(database):
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO for_you_runs VALUES (?,'completed',?,NULL)",
+                     ("2026-11-15", json.dumps(payload(range(1, 211), "2026-11-15"))))
+        pool, _ = for_you.candidates(conn, NOW)
+        assert {t["rating_key"] for t in pool} == {str(k) for k in range(211, 241)}
+        conn.execute("INSERT INTO for_you_runs VALUES (?,'completed',?,NULL)",
+                     ("2026-11-16", json.dumps(payload(range(211, 241), "2026-11-16"))))
+        pool, _ = for_you.candidates(conn, NOW)
+        assert {t["rating_key"] for t in pool[:30]} <= {str(k) for k in range(1, 211)}
+
+
+def test_insufficient_fresh_tracks_fail_before_publication(database):
+    with sqlite3.connect(database) as conn:
+        conn.execute("DELETE FROM tracks WHERE CAST(rating_key AS INTEGER)>59")
+        conn.execute("INSERT INTO for_you_runs VALUES (?,'completed',?,NULL)",
+                     ("2026-12-02", json.dumps(payload(range(1, 31), "2026-12-02"))))
+        with pytest.raises(ValueError, match="Not enough"):
+            for_you.candidates(conn, NOW)
+
+
+def test_personal_profile_matches_unmapped_names_and_filters_plex_account(database):
+    with sqlite3.connect(database) as conn:
+        conn.executescript("""CREATE TABLE plex_play_events
+            (timestamp INTEGER,artist TEXT,title TEXT,rating_key TEXT,account_id INTEGER,server_id TEXT);
+            CREATE TABLE lastfm_scrobbles(timestamp INTEGER,artist TEXT,title TEXT,rating_key TEXT);
+            CREATE TABLE itunes_history(artist TEXT,title TEXT,rating_key TEXT,play_count INTEGER,last_played TEXT);
+        """)
+        stamp = int(datetime(2020, 12, 3, 14, tzinfo=timezone.utc).timestamp())
+        conn.execute("INSERT INTO lastfm_scrobbles VALUES (?,'Artist 1','Song 1',NULL)", (stamp,))
+        conn.execute("INSERT INTO plex_play_events VALUES (?,'Other person','Other','2',2,'server')", (stamp,))
+        conn.execute("INSERT INTO itunes_history VALUES ('Old favourite','Old',NULL,5000,'2010-12-03T12:00:00Z')")
+        pool, profile = for_you.candidates(conn, NOW, account_id=1, server_id="server")
+    assert "other person" not in profile["favourite_artists"]
+    assert profile["favourite_artists"][0] == "old favourite"
+    assert next(t for t in pool if t["rating_key"] == "1")["anniversary_plays"] == 1
+
+
+@pytest.mark.parametrize("choices", [
+    [choice(1)] * 30,
+    [choice(i) for i in range(1, 30)],
+    [*[choice(i) for i in range(1, 30)], choice("unknown")],
+    [choice(1, "https://invented.example"), *[choice(i) for i in range(2, 31)]],
+])
+def test_model_cannot_introduce_unknown_duplicate_or_unsourced_picks(database, context, choices):
+    with sqlite3.connect(database) as conn:
+        pool, profile = for_you.candidates(conn, NOW)
+    with pytest.raises(ValueError):
+        for_you.choose_tracks(pool, profile, context, client_for(choices), "test-model")
+
+
+def test_model_gets_taste_date_news_events_and_only_owned_candidates(database, context):
+    with sqlite3.connect(database) as conn:
+        pool, profile = for_you.candidates(conn, NOW)
+    client = client_for(daily_choices(context))
+    result = for_you.choose_tracks(pool, profile, context, client, "test-model")
+    request = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"])
+    assert request["context"] == context
+    assert request["taste"] == profile
+    assert len(result) == 30
+
+
+def test_available_news_and_history_must_both_be_used(database, context):
+    with sqlite3.connect(database) as conn:
+        pool, profile = for_you.candidates(conn, NOW)
+    choices = daily_choices(context)
+    choices[1] = choice(2)
+    with pytest.raises(ValueError, match="omitted"):
+        for_you.choose_tracks(pool, profile, context, client_for(choices), "test-model")
+    choices[1] = choice(2, context["events"][0]["url"])
+    choices[1]["reason"] = "A historical event happened today."
+    with pytest.raises(ValueError, match="event year"):
+        for_you.choose_tracks(pool, profile, context, client_for(choices), "test-model")
+
+
+def test_compilations_do_not_become_a_favourite_artist(database):
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE tracks SET artist='Various Artists',play_count=999 WHERE rating_key='1'")
+        _, profile = for_you.candidates(conn, NOW)
+    assert "various artists" not in profile["favourite_artists"]
+
+
+def test_context_discards_stale_and_future_news(monkeypatch):
+    rss = b"""<rss><channel>
+      <item><title>Fresh</title><link>https://bbc.co.uk/fresh</link><pubDate>Wed, 02 Dec 2026 23:00:00 GMT</pubDate></item>
+      <item><title>Old</title><link>https://bbc.co.uk/old</link><pubDate>Sun, 29 Nov 2026 23:00:00 GMT</pubDate></item>
+      <item><title>Future</title><link>https://bbc.co.uk/future</link><pubDate>Thu, 03 Dec 2026 12:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+    response = Mock(content=rss)
+    response.json.return_value = {"events": [{"year": 1960, "text": "Past event", "pages": [
+        {"content_urls": {"desktop": {"page": "https://en.wikipedia.org/event"}}}]}]}
+    get = Mock(return_value=response)
+    monkeypatch.setattr(for_you.requests, "get", get)
+    result = for_you.fetch_context(NOW)
+    assert [n["title"] for n in result["news"]] == ["Fresh"]
+    assert result["events"][0]["year"] == 1960
+    assert get.call_args_list[1].args[0].endswith("/12/03")
+    assert result["unavailable"] == []
+
+
+def test_feed_failure_is_explicit_and_not_invented(monkeypatch):
+    monkeypatch.setattr(for_you.requests, "get", Mock(side_effect=for_you.requests.Timeout))
+    result = for_you.fetch_context(NOW)
+    assert result["news"] == result["events"] == []
+    assert result["unavailable"] == ["current news", "historical events"]
+
+
+def fake_plex(keys):
+    plex = Mock(machineIdentifier="server")
+    plex.library.section.return_value.key = 7
+    plex.fetchItem.side_effect = lambda key: SimpleNamespace(ratingKey=key, type="track", librarySectionID=7)
+    playlist = Mock(title="For You", smart=False, playlistType="audio")
+    items = [SimpleNamespace(ratingKey=key) for key in keys]
+    playlist.items.side_effect = lambda: list(items)
+    playlist.addItems.side_effect = lambda new: items.extend(new)
+    def remove(old):
+        for track in old:
+            items.remove(track)
+    playlist.removeItems.side_effect = remove
+    plex.playlists.return_value = [playlist]
+    return plex, playlist
+
+
+def test_publish_preserves_playlist_and_converges_after_partial_update():
+    plex, playlist = fake_plex([1, 31, 32, 33])
+    for_you.publish_playlist(plex, payload(range(1, 31)), "Music")
+    assert {t.ratingKey for t in playlist.items()} == set(range(1, 31))
+    plex.createPlaylist.assert_not_called()
+    playlist.delete.assert_not_called()
+    for_you.publish_playlist(plex, payload(range(1, 31)), "Music")
+    assert len(playlist.items()) == 30
+    assert "2026-12-03" in playlist.editSummary.call_args.args[0]
+
+
+def test_missing_plex_track_does_not_modify_old_playlist():
+    plex, playlist = fake_plex([4, 5, 6])
+    plex.fetchItem.side_effect = [SimpleNamespace(type="track", librarySectionID=7), RuntimeError("offline")]
+    with pytest.raises(RuntimeError):
+        for_you.publish_playlist(plex, payload(range(1, 31)), "Music")
+    playlist.addItems.assert_not_called()
+    playlist.removeItems.assert_not_called()
+
+
+def test_run_persists_pending_picks_and_retries_without_ai(database, context, monkeypatch):
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    monkeypatch.setattr("musicmind.plex.history.sync_history", Mock())
+    publish = Mock(side_effect=RuntimeError("offline"))
+    monkeypatch.setattr(for_you, "publish_playlist", publish)
+    client = client_for(daily_choices(context))
+    settings = for_you.Settings(database)
+    plex = Mock(machineIdentifier="server")
+    with pytest.raises(RuntimeError):
+        for_you.run_daily(settings, now=NOW, plex=plex, client=client)
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT status FROM for_you_runs").fetchone()[0] == "pending"
+    publish.side_effect = None
+    result = for_you.run_daily(settings, now=NOW, plex=plex, client=client)
+    assert result["status"] == "completed"
+    assert [t["rating_key"] for t in result["tracks"]] == [str(i) for i in range(1, 31)]
+    assert client.chat.completions.create.call_count == 1
+    for_you.run_daily(settings, now=NOW, plex=plex, client=client)
+    assert publish.call_count == 2
+
+
+def test_dry_run_and_fallback_do_not_publish_or_consume_picks(database, context, monkeypatch):
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    publish = Mock()
+    monkeypatch.setattr(for_you, "publish_playlist", publish)
+    client = Mock()
+    client.chat.completions.create.side_effect = RuntimeError("offline")
+    result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
+                               plex=Mock(machineIdentifier="server"), client=client)
+    assert result["status"] == "preview"
+    assert result["fallback"]
+    assert len(result["tracks"]) == len({_identity(t) for t in result["tracks"]}) == 30
+    assert "contextual selection was unavailable" in for_you.playlist_summary(result)
+    publish.assert_not_called()
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM for_you_runs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("status", ["pending", "completed"])
+def test_old_three_song_run_is_replaced_with_30(database, context, monkeypatch, status):
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO for_you_runs VALUES (?,?,?,NULL)",
+                     ("2026-12-03", status, json.dumps(payload([1, 2, 3]))))
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    monkeypatch.setattr("musicmind.plex.history.sync_history", Mock())
+    monkeypatch.setattr(for_you, "publish_playlist", Mock())
+    result = for_you.run_daily(for_you.Settings(database), now=NOW,
+                               plex=Mock(machineIdentifier="server"), client=client_for(daily_choices(context)))
+    assert len(result["tracks"]) == 30
+    with sqlite3.connect(database) as conn:
+        saved = json.loads(conn.execute("SELECT payload FROM for_you_runs").fetchone()[0])
+        assert len(saved["tracks"]) == 30
+
+
+def test_shared_lock_prevents_concurrent_generation(database):
+    with for_you.daily_lock(database) as acquired:
+        assert acquired
+        result = for_you.run_daily(for_you.Settings(database), now=NOW)
+        assert result["status"] == "busy"
+
+
+@pytest.mark.parametrize("day,hours", [("2026-03-29", 23), ("2026-10-25", 25), ("2026-12-03", 24)])
+def test_midnight_schedule_handles_daylight_saving(day, hours):
+    now = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Europe/London"))
+    assert for_you.seconds_to_midnight(now) == hours * 3600
+
+
+def test_scheduler_retries_failure_and_stops_cleanly(database, monkeypatch):
+    stop = Mock()
+    stop.is_set.side_effect = [False, False, True]
+    day = datetime.now(ZoneInfo("Europe/London")).date().isoformat()
+    run = Mock(side_effect=[RuntimeError("offline"), {"status": "completed", "day": day}])
+    monkeypatch.setattr(for_you, "run_daily", run)
+    monkeypatch.setattr(for_you, "seconds_to_midnight", lambda now: 1234)
+    for_you.scheduler_loop(stop, for_you.Settings(database))
+    assert [call.args[0] for call in stop.wait.call_args_list] == [300, 1234]
+
+
+def test_job_that_finishes_after_midnight_immediately_catches_up(database, monkeypatch):
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    monkeypatch.setattr(for_you, "run_daily", Mock(return_value={"status": "completed", "day": "2000-01-01"}))
+    for_you.scheduler_loop(stop, for_you.Settings(database))
+    stop.wait.assert_called_once_with(1)
+
+
+def test_disabled_scheduler_does_not_start_thread(database, monkeypatch):
+    thread = Mock()
+    monkeypatch.setattr(threading, "Thread", thread)
+    for_you.start_scheduler(for_you.Settings(database, enabled=False))
+    thread.assert_not_called()
+
+
+def test_in_process_lifespan_stops_scheduler_on_shutdown(monkeypatch):
+    import asyncio
+    stop = Mock()
+    start = Mock(return_value=stop)
+    monkeypatch.setattr(for_you, "start_scheduler", start)
+    async def serve():
+        async with for_you.for_you_lifespan():
+            start.assert_called_once_with()
+            stop.set.assert_not_called()
+    asyncio.run(serve())
+    stop.set.assert_called_once_with()

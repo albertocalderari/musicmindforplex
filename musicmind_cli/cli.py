@@ -32,6 +32,9 @@ def main(argv=None):
 
     commands.add_parser("ingest", help="import tracks from Plex")
 
+    for_you = commands.add_parser("for-you", help="generate today's 30-song For You playlist")
+    for_you.add_argument("--dry-run", action="store_true", help="preview without changing Plex or saving picks")
+
     args = parser.parse_args(argv)
     if args.command == "serve":
         env = os.environ.copy()
@@ -64,3 +67,17 @@ def main(argv=None):
         from musicmind.ingest import main as ingest_main
 
         ingest_main()
+    elif args.command == "for-you":
+        import logging
+        from musicmind.for_you import run_daily
+
+        logging.basicConfig(level=logging.INFO)
+        try:
+            result = run_daily(dry_run=args.dry_run)
+        except Exception as exc:
+            # API exception messages can contain credentials in their URLs.
+            print(f"For You failed ({type(exc).__name__}). Check configuration and server access.", file=sys.stderr)
+            raise SystemExit(1) from None
+        print(f"For You · {result['day']} · {result['status']}")
+        for track in result.get("tracks", []):
+            print(f"  {track['artist']} — {track['title']}: {track['reason']}")
