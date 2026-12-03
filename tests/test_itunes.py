@@ -1,6 +1,7 @@
 """iTunes aggregate history remains idempotent across uploads and syncs."""
 import plistlib
 import sqlite3
+from pathlib import Path
 from datetime import datetime
 
 import pytest
@@ -72,7 +73,7 @@ def test_reflex_upload_handler(database, monkeypatch, valid):
 
     monkeypatch.setattr('musicmind_ui.state.DB_PATH', database)
     state = SimpleNamespace(itunes_importing=False, itunes_result='')
-    upload = rx.UploadFile(file=io.BytesIO(export() if valid else b'invalid'))
+    upload = rx.UploadFile(path=Path('library.xml'), file=io.BytesIO(export() if valid else b'invalid'))
 
     async def run():
         async for _ in UI.import_itunes.fn(state, [upload]):

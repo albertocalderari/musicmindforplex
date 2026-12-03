@@ -1853,20 +1853,17 @@ def search_tracks(tags, filters=None):
     f = {**DEFAULT_FILTERS, **(filters or {})}
 
     conn = sqlite3.connect(DB_PATH)
-    # vi_results only exists on installs that have run vi_reverify.py —
-    # not guaranteed (it's a standalone migration script, not part of
-    # ingest.py's core schema). Checked once here so the
-    # instrumental filter can use the more precise, adjustable p_voice
-    # threshold when available, and gracefully fall back to the older
-    # binary is_instrumental column when it's not — never crashes a
-    # search that doesn't even use instrumental filtering just because
-    # an unrelated table happens to be missing.
+    # A complete database init creates vi_results before any analysis runs.
+    # Use measured probabilities only when rows exist; otherwise preserve the
+    # existing instrumental tags as the fallback.
     has_vi_results = (
         conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vi_results'"
         ).fetchone()
         is not None
     )
+    if has_vi_results:
+        has_vi_results = conn.execute("SELECT 1 FROM vi_results LIMIT 1").fetchone() is not None
 
     params = []
 

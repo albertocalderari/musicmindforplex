@@ -4,6 +4,8 @@ config.py
 *.db
 *.db-wal
 *.db-shm
+*.for-you.lock
+*.lastfm.lock
 **/*.log
 # Job output and PID/result files are created at runtime.
 job_logs/

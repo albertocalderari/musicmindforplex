@@ -108,6 +108,8 @@ THEME_BOOTSTRAP = """
 
 app = rx.App(
     api_transformer=api,
+    toaster=rx.toast.provider(position="bottom-center", rich_colors=False,
+                              theme=rx.cond(UI.theme == "midnight", "dark", "light")),
     stylesheets=["/reflex.css"],
     head_components=[rx.el.script(THEME_BOOTSTRAP)],
 )

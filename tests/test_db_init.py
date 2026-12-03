@@ -34,6 +34,21 @@ TABLES = {
 
 
 class DatabaseInitTests(unittest.TestCase):
+    def test_fresh_schema_preserves_instrumental_tag_fallback(self):
+        from unittest.mock import patch
+        from musicmind.db.schema import init_all
+        from musicmind.brain import search_tracks
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "musicmind.db")
+            with sqlite3.connect(database) as conn:
+                init_all(conn)
+                conn.execute("""INSERT INTO tracks(rating_key,title,artist,is_instrumental)
+                    VALUES ('1','Song','Artist',1)""")
+            with patch("musicmind.brain.DB_PATH", database):
+                tracks = search_tracks([], {"instrumental": 1, "limit": 1})
+            self.assertEqual([track["rating_key"] for track in tracks], ["1"])
+
     def test_creates_all_tables_and_can_run_again(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

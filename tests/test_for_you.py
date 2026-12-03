@@ -100,11 +100,11 @@ def test_personal_profile_matches_unmapped_names_and_filters_plex_account(databa
     with sqlite3.connect(database) as conn:
         conn.executescript("""CREATE TABLE plex_play_events
             (timestamp INTEGER,artist TEXT,title TEXT,rating_key TEXT,account_id INTEGER,server_id TEXT);
-            CREATE TABLE lastfm_scrobbles(timestamp INTEGER,artist TEXT,title TEXT,rating_key TEXT);
+            CREATE TABLE IF NOT EXISTS lastfm_scrobbles(timestamp INTEGER,artist TEXT,title TEXT,rating_key TEXT);
             CREATE TABLE itunes_history(artist TEXT,title TEXT,rating_key TEXT,play_count INTEGER,last_played TEXT);
         """)
         stamp = int(datetime(2020, 12, 3, 14, tzinfo=timezone.utc).timestamp())
-        conn.execute("INSERT INTO lastfm_scrobbles VALUES (?,'Artist 1','Song 1',NULL)", (stamp,))
+        conn.execute("INSERT INTO lastfm_scrobbles(timestamp,artist,title,rating_key) VALUES (?,'Artist 1','Song 1',NULL)", (stamp,))
         conn.execute("INSERT INTO plex_play_events VALUES (?,'Other person','Other','2',2,'server')", (stamp,))
         conn.execute("INSERT INTO itunes_history VALUES ('Old favourite','Old',NULL,5000,'2010-12-03T12:00:00Z')")
         pool, profile = for_you.candidates(conn, NOW, account_id=1, server_id="server")

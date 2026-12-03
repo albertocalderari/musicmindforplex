@@ -119,8 +119,57 @@ def init_all(conn, db_path=None):
         conn.execute("ALTER TABLE query_log ADD COLUMN intent TEXT")
     except Exception:
         pass  # column already exists
+    _init_pipeline_tables(conn)
     from musicmind.for_you import init_table as init_for_you
 
     init_for_you(conn)
     conn.commit()
     print(f"Database ready: {db_path or 'MusicMind database'}\n")
+
+
+def _init_pipeline_tables(conn):
+    """Initialize workflow storage without importing API clients or audio models."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS lastfm_scrobbles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL,
+            artist TEXT, title TEXT, album TEXT, rating_key TEXT, matched INTEGER DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS idx_scrobbles_timestamp ON lastfm_scrobbles(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_scrobbles_artist_title ON lastfm_scrobbles(artist,title);
+        CREATE TABLE IF NOT EXISTS lastfm_loved (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER,
+            artist TEXT, title TEXT, rating_key TEXT, matched INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS lastfm_meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS artist_gaps (
+            artist TEXT PRIMARY KEY, scrobbles INTEGER, category TEXT, categorized_at TEXT);
+        CREATE TABLE IF NOT EXISTS mb_unmatched_artists (
+            artist TEXT PRIMARY KEY, best_score INTEGER, checked_at TEXT);
+        CREATE TABLE IF NOT EXISTS track_fingerprints (
+            rating_key TEXT PRIMARY KEY, fingerprint TEXT, fp_duration REAL,
+            acoustid TEXT, recording_mbid TEXT, error TEXT,
+            fp_at TEXT DEFAULT (datetime('now')));
+        CREATE TABLE IF NOT EXISTS va_results (
+            rating_key TEXT PRIMARY KEY, title TEXT, chosen_artist TEXT,
+            confidence TEXT, votes_json TEXT, acoustid TEXT, recording_mbid TEXT,
+            fingerprint TEXT, fp_duration REAL, error TEXT,
+            analyzed_at TEXT DEFAULT (datetime('now')));
+        CREATE TABLE IF NOT EXISTS vi_results (
+            rating_key TEXT PRIMARY KEY, title TEXT, artist TEXT, old_tag INTEGER,
+            p_inst REAL, p_voice REAL, verdict TEXT, tag_changed INTEGER,
+            error TEXT, analyzed_at TEXT);
+        CREATE TABLE IF NOT EXISTS track_sessions (
+            session_id INTEGER, rating_key TEXT, timestamp INTEGER);
+        CREATE INDEX IF NOT EXISTS idx_sessions_rk ON track_sessions(rating_key);
+        CREATE TABLE IF NOT EXISTS track_cooccurrence (
+            rating_key_a TEXT, rating_key_b TEXT, count INTEGER DEFAULT 1,
+            PRIMARY KEY(rating_key_a,rating_key_b));
+        CREATE TABLE IF NOT EXISTS genre_snapshot (
+            rating_key TEXT, genre TEXT, snapped_at TEXT);
+    """)
+    for table, names in (
+        ("artist_meta", ("mb_country_checked_at",)),
+        ("track_fingerprints", ("mbid_check_status", "mbid_checked_at")),
+    ):
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name in names:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")

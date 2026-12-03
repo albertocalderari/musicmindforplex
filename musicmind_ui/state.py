@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import os
 import sqlite3
 
 import reflex as rx
@@ -35,11 +36,12 @@ def _legacy(method: str, path: str, payload: dict | None = None) -> dict:
 
 
 def format_bpm(value) -> str:
-    return f"{value:.0f}" if value is not None else "—"
+    return str(round(value)) if value is not None else "—"
 
 
 def tracks_for_display(tracks: list[dict]) -> list[dict]:
-    return [{**track, "bpm_display": format_bpm(track.get("bpm"))} for track in tracks]
+    return [{**track, "bpm": round(track["bpm"]) if track.get("bpm") is not None else None}
+            for track in tracks]
 
 
 def _query_logs() -> list[dict]:
@@ -77,6 +79,7 @@ def _home_stats() -> dict[str, int]:
 
 
 class UI(rx.State):
+    build_version: str = os.environ.get("MUSICMIND_BUILD_VERSION", "development")
     itunes_importing: bool = False
     itunes_result: str = ""
     ratings_syncing: bool = False
@@ -356,8 +359,8 @@ class UI(rx.State):
 
     async def preview(self):
         self.busy = True
-        self.message = "Finding tracks…"
-        yield
+        self.message = ""
+        yield rx.toast("Finding tracks…", id="playlist-result", duration=60000)
         try:
             payload = {**self.filters, "prompt": self.prompt, "buckets": self.buckets,
                        "unplayed": self.unplayed, "instrumental": self.instrumental}
@@ -367,9 +370,11 @@ class UI(rx.State):
             self.tags = result.get("tags", [])
             self.missing = []
             self.playlist_name = self.prompt or "My Playlist"
-            self.message = result.get("warning") or f"{len(self.tracks)} tracks matched"
+            self.message = result.get("warning") or ""
+            yield rx.toast(f"{len(self.tracks)} tracks matched", id="playlist-result", duration=4000)
         except Exception as exc:
             self.message = str(exc)
+            yield rx.toast.dismiss("playlist-result")
         finally:
             self.busy = False
 
@@ -389,7 +394,8 @@ class UI(rx.State):
         self.based_on_query = seed.get("label", "")
         self.suggestions = []
         self.busy = True
-        yield
+        self.message = ""
+        yield rx.toast("Finding tracks…", id="playlist-result", duration=60000)
         try:
             payload = {**seed, "limit": self.filters.get("limit", "30"),
                        "max_per_artist": self.filters.get("max_per_artist", "1"),
@@ -398,16 +404,18 @@ class UI(rx.State):
             self.tracks = tracks_for_display(result.get("tracks", []))
             self.has_searched = True
             self.tags = [f"Based on: {seed.get('label', '')}"]
-            self.message = f"{len(self.tracks)} similar tracks"
+            yield rx.toast(f"{len(self.tracks)} similar tracks", id="playlist-result", duration=4000)
             self.playlist_name = f"Based on {seed.get('label', '')}"
         except Exception as exc:
             self.message = str(exc)
+            yield rx.toast.dismiss("playlist-result")
         finally:
             self.busy = False
 
     async def find_on_this_day(self):
         self.busy = True
-        yield
+        self.message = ""
+        yield rx.toast("Finding tracks…", id="playlist-result", duration=60000)
         try:
             result = await asyncio.to_thread(_legacy, "POST", "/onthisday", {
                 "date": self.on_this_day, "limit": self.filters.get("limit", "30"),
@@ -417,10 +425,11 @@ class UI(rx.State):
             self.has_searched = True
             self.missing = result.get("missing", [])
             self.tags = [result.get("search_term", "")]
-            self.message = f"{len(self.tracks)} tracks matched"
+            yield rx.toast(f"{len(self.tracks)} tracks matched", id="playlist-result", duration=4000)
             self.playlist_name = f"On this day {self.on_this_day}"
         except Exception as exc:
             self.message = str(exc)
+            yield rx.toast.dismiss("playlist-result")
         finally:
             self.busy = False
 

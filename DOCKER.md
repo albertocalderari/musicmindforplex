@@ -167,6 +167,24 @@ docker compose -f docker-compose.slim.yml logs -f
 
 (swap in `docker-compose.full.yml` for the full variant)
 
+## Build and publish an image
+
+Run `make build` to build and push the full `linux/amd64` image to
+`containers.calderari.uk/musicmindforplex`. Docker must already be logged into
+the registry. It publishes both a commit-based tag (with `-dirty` when tracked
+files have uncommitted changes) and the `full` variant tag.
+The image tag is also shown as the build ID in the UI footer.
+
+Override the destination, variant, platform, or tag when needed:
+
+```bash
+make build CONTAINER_VARIANT=slim
+make build CONTAINER_IMAGE=your-registry/musicmind CONTAINER_TAG=your-release
+```
+
+`CONTAINER_PLATFORM` defaults to `linux/amd64`. This target builds and publishes
+the image; update your deployment separately to run it.
+
 ## Getting your Plex token
 
 See the main README for the standard way to find your Plex token

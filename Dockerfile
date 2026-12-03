@@ -90,6 +90,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Build the Reflex frontend while no credentials are present. At runtime the
 # entrypoint writes config.py before starting the single-port ASGI server.
+ARG BUILD_VERSION=development
+ARG BUILD_REVISION=unknown
+ENV MUSICMIND_BUILD_VERSION=${BUILD_VERSION}
+ENV MUSICMIND_BUILD_REVISION=${BUILD_REVISION}
 RUN --mount=type=cache,target=/root/.npm \
     reflex export --no-zip --no-ssr
 
