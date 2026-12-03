@@ -2383,4 +2383,13 @@ def gaps():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8787, debug=False)
+    from musicmind.for_you import start_scheduler
+    from musicmind.lastfm.scheduler import start_hourly_scheduler
+
+    scheduler_stop = start_scheduler()
+    lastfm_stop = start_hourly_scheduler()
+    try:
+        app.run(host="0.0.0.0", port=8787, debug=False)
+    finally:
+        scheduler_stop.set()
+        lastfm_stop.set()

@@ -102,7 +102,7 @@ def track_row(track: dict):
     return rx.hstack(rx.box(rx.text(track["artist"], class_name="track-artist"),
                              rx.text(track["title"], class_name="track-title")),
                      rx.hstack(rx.cond(track.get("bpm") != None,
-                                       rx.text(track.get("bpm").to_string(), " BPM", class_name="track-bpm"),
+                                       rx.text(track.get("bpm_display", ""), " BPM", class_name="track-bpm"),
                                        rx.fragment()),
                                rx.text(track.get("year", ""), class_name="track-meta"),
                                class_name="track-facts"),

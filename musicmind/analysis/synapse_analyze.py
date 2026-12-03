@@ -28,6 +28,7 @@ import os
 os.environ.setdefault(
     "TF_CPP_MIN_LOG_LEVEL", "3"
 )  # silence TF/CUDA noise (no GPU on this NAS; CPU fallback is expected and harmless)
+import multiprocessing
 import sqlite3
 import time
 from collections import Counter
@@ -85,11 +86,20 @@ REFERENCE_FLAC_SECONDS = 22.3
 # a real, confirmed regression avoided by keeping two loads.
 VI_MODEL = str(MODELS_DIR / "voice_instrumental-musicnn-msd-1.pb")
 VI_THRESHOLD = 0.55
+MAX_ANALYSIS_AUDIO_SECONDS = 10 * 60
 
 
-def _load_audio_with_transcode_fallback(filepath, sample_rate, MonoLoader):
+def _load_analysis_audio(filepath, sample_rate, es):
+    # EasyLoader trims the stream before collecting samples. Its default
+    # replay gain gives unity scaling, matching MonoLoader's signal level.
+    return es.EasyLoader(
+        filename=filepath, sampleRate=sample_rate, endTime=MAX_ANALYSIS_AUDIO_SECONDS
+    )()
+
+
+def _load_audio_with_transcode_fallback(filepath, sample_rate, es):
     """Try loading directly first (fast, works for the vast majority of
-    files). If essentia's MonoLoader fails, transcode through ffmpeg
+    files). If Essentia cannot load the bounded clip, transcode through ffmpeg
     to a clean temp copy and retry once before giving up -- the exact
     same proven pattern from fingerprint_tracks.py's
     run_fpcalc_with_transcode_fallback(), confirmed there to recover
@@ -110,7 +120,7 @@ def _load_audio_with_transcode_fallback(filepath, sample_rate, MonoLoader):
     import shutil, subprocess, tempfile
 
     try:
-        return MonoLoader(filename=filepath, sampleRate=sample_rate)(), False
+        return _load_analysis_audio(filepath, sample_rate, es), False
     except Exception as first_err:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
@@ -130,6 +140,8 @@ def _load_audio_with_transcode_fallback(filepath, sample_rate, MonoLoader):
                     "ignore_err",
                     "-i",
                     filepath,
+                    "-t",
+                    str(MAX_ANALYSIS_AUDIO_SECONDS),
                     "-acodec",
                     "libmp3lame",
                     "-q:a",
@@ -150,7 +162,7 @@ def _load_audio_with_transcode_fallback(filepath, sample_rate, MonoLoader):
                     f"{first_err} (transcode fallback also failed: {stderr_tail})"
                 )
             try:
-                return MonoLoader(filename=tmp_path, sampleRate=sample_rate)(), True
+                return _load_analysis_audio(tmp_path, sample_rate, es), True
             except Exception as retry_err:
                 raise RuntimeError(
                     f"{first_err} (transcode succeeded but retry still failed: {retry_err})"
@@ -164,12 +176,20 @@ def vi_model_available():
     """VI needs both the model and Essentia's TensorFlow-enabled build."""
     if not os.path.exists(VI_MODEL):
         return False
-    from importlib.metadata import PackageNotFoundError, version
+    # Probe the actual worker interpreter, not distribution metadata: slim
+    # Essentia can overwrite the shared module while tensorflow metadata remains.
+    # Keep native TensorFlow initialization out of the long-lived parent.
+    import subprocess
+
     try:
-        version("essentia-tensorflow")
-    except PackageNotFoundError:
+        probe = subprocess.run(
+            [sys.executable, "-c",
+             "from essentia.standard import TensorflowPredictMusiCNN"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return False
-    return True
+    return probe.returncode == 0
 
 
 def init_table(conn):
@@ -257,17 +277,8 @@ ANALYSIS_TIMEOUT_SECONDS = 90  # floor for normal-length tracks —
 # Found July 2026: real, legitimate long tracks exist (Hendrix's
 # "Machine Gun" ~22min, Velvet Underground's "Sister Ray" ~17min,
 # King Crimson prog epics, extended ragas/qawwali, Dan Gibson ambient
-# pieces up to ~30min) alongside genuinely bad data (a "track" that
-# turned out to be a 26-HOUR mislabeled album). Both analyses process
-# the whole waveform, so real analysis time scales roughly linearly
-# with duration -- a fixed 90s floor that's generous for a 4-minute
-# track isn't necessarily enough for a legitimate 20-minute one.
-# get_timeout_for_duration() scales the timeout to the track's real
-# length, but caps it -- so genuine long tracks get proportionally
-# more time and should now actually succeed, while clearly malformed
-# data (the 26-hour case) still eventually times out and gets
-# correctly flagged as an error worth investigating, rather than
-# being given effectively unlimited patience and stalling a run.
+# pieces up to ~30min). Longer tracks get more time for decoding and
+# analysis, up to a hard wall-clock limit separate from the audio cap.
 ANALYSIS_TIMEOUT_SECONDS_PER_MINUTE = 10  # real headroom above the
 # observed ~4-8s/min baseline
 ANALYSIS_TIMEOUT_CAP_SECONDS = 600  # 10 minutes -- generous enough for
@@ -296,69 +307,41 @@ MIN_REALISTIC_BPM = 40
 MAX_REALISTIC_BPM = 250
 
 
-def _analyze_one_impl(filepath, result_queue, needs_synapse, needs_vi):
-    """Runs in a separate process so a hanging file can be killed
-    without taking down the whole batch job. Does whichever of
-    Synapse/VI this particular track actually still needs -- most
-    tracks need both together (the common, efficient case this merge
-    is for), but resuming a partially-migrated library means some
-    tracks only need one or the other.
+def _extract_synapse_features(filepath, es):
+    """Keep waveform and extractor lifetimes separate from VI inference."""
+    audio = _load_analysis_audio(filepath, 44100, es)
+    bpm, _, _, _, _ = es.RhythmExtractor2013(method="multifeature")(audio)
+    if not (MIN_REALISTIC_BPM <= bpm <= MAX_REALISTIC_BPM):
+        raise ValueError(
+            f"Implausible BPM ({bpm:.1f}) — likely no rhythmic content "
+            f"in this file (e.g. silence, noise, spoken word). Flagged "
+            f"for manual review rather than stored as valid data."
+        )
 
-    Each analysis has its OWN try/except, independent of the other --
-    a Synapse-specific failure (e.g. the implausible-BPM check below)
-    doesn't prevent VI from still succeeding on the same file, and
-    vice versa. They share this one subprocess/timeout wrapper, but
-    their success/failure is otherwise fully independent.
+    key, scale, key_strength = es.KeyExtractor()(audio)
+    dance_value, _ = es.Danceability()(audio)
+    return {
+        "bpm": float(bpm),
+        "key": key,
+        "scale": scale,
+        "key_strength": float(key_strength),
+        "danceability": float(dance_value),
+    }
 
-    Puts a dict on the queue: {'synapse': (status, payload) or None,
-    'vi': (status, payload) or None} -- None means "wasn't requested
-    for this track," not "failed."
-    """
+
+def _analyze_track(filepath, needs_synapse, needs_vi, es, model):
+    """Analyze one file and return its small result plus the reusable VI model."""
     result = {"synapse": None, "vi": None}
-
-    import essentia
-
-    essentia.log.infoActive = False
-    essentia.log.warningActive = False
-    import essentia.standard as es
 
     if needs_synapse:
         try:
-            audio = es.MonoLoader(filename=filepath)()
-
-            rhythm_extractor = es.RhythmExtractor2013(method="multifeature")
-            bpm, beats, beats_confidence, _, beats_intervals = rhythm_extractor(audio)
-
-            if not (MIN_REALISTIC_BPM <= bpm <= MAX_REALISTIC_BPM):
-                raise ValueError(
-                    f"Implausible BPM ({bpm:.1f}) — likely no rhythmic content "
-                    f"in this file (e.g. silence, noise, spoken word). Flagged "
-                    f"for manual review rather than stored as valid data."
-                )
-
-            key_extractor = es.KeyExtractor()
-            key, scale, key_strength = key_extractor(audio)
-
-            danceability_extractor = es.Danceability()
-            dance_value, dance_dfa = danceability_extractor(audio)
-
-            result["synapse"] = (
-                "ok",
-                {
-                    "bpm": float(bpm),
-                    "key": key,
-                    "scale": scale,
-                    "key_strength": float(key_strength),
-                    "danceability": float(dance_value),
-                },
-            )
+            result["synapse"] = ("ok", _extract_synapse_features(filepath, es))
         except Exception as e:
             result["synapse"] = ("error", str(e))
 
     if needs_vi:
         try:
             import numpy as np
-            from essentia.standard import MonoLoader, TensorflowPredictMusiCNN
 
             # Deliberately a SEPARATE decode at VI's own required rate
             # (16000Hz) -- confirmed via direct testing that sharing a
@@ -366,12 +349,19 @@ def _analyze_one_impl(filepath, result_queue, needs_synapse, needs_vi):
             # degrades their accuracy. Small redundant cost, real
             # accuracy protected.
             vi_audio, _used_fallback = _load_audio_with_transcode_fallback(
-                filepath, 16000, MonoLoader
+                filepath, 16000, es
             )
-            model = TensorflowPredictMusiCNN(
-                graphFilename=VI_MODEL, output="model/Sigmoid"
-            )
-            preds = np.atleast_2d(model(vi_audio))
+            # Smaller batches reduce peak activation memory on CPU.
+            if model is None:
+                model = es.TensorflowPredictMusiCNN(
+                    graphFilename=VI_MODEL, output="model/Sigmoid", batchSize=8
+                )
+            try:
+                preds = np.atleast_2d(model(vi_audio))
+            except Exception:
+                # Native inference may have left internal state partially updated.
+                model = None
+                raise
             if preds.size == 0:
                 raise ValueError(
                     "track too short for any analysis window — no patches produced"
@@ -381,52 +371,102 @@ def _analyze_one_impl(filepath, result_queue, needs_synapse, needs_vi):
         except Exception as e:
             result["vi"] = ("error", str(e))
 
-    result_queue.put(result)
+    return result, model
+
+
+def _analysis_worker(connection):
+    with connection:
+        import essentia
+        import essentia.standard as es
+
+        essentia.log.infoActive = False
+        essentia.log.warningActive = False
+        model = None
+        while True:
+            try:
+                request = connection.recv()
+            except EOFError:
+                return
+            result, model = _analyze_track(*request, es, model)
+            try:
+                connection.send(result)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+
+class AnalysisWorker:
+    """One spawned worker with one request in flight and a per-track deadline."""
+
+    def __init__(self):
+        self._process = None
+        self._connection = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def _start(self):
+        ctx = multiprocessing.get_context("spawn")
+        parent, child = ctx.Pipe()
+        process = ctx.Process(target=_analysis_worker, args=(child,))
+        try:
+            process.start()
+        except BaseException:
+            parent.close()
+            process.close()
+            raise
+        finally:
+            child.close()
+        self._process = process
+        self._connection = parent
+
+    def close(self, *, graceful=True):
+        if self._process is None:
+            return
+        process, connection = self._process, self._connection
+        self._process = self._connection = None
+        connection.close()
+        if graceful:
+            process.join(timeout=1)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+            if process.is_alive():
+                process.kill()
+        process.join()
+        process.close()
+
+    def analyze(
+        self, filepath, needs_synapse=True, needs_vi=False, timeout=ANALYSIS_TIMEOUT_SECONDS
+    ):
+        try:
+            if self._process is None:
+                self._start()
+            self._connection.send((filepath, needs_synapse, needs_vi))
+            if self._connection.poll(timeout):
+                return self._connection.recv()
+            message = f"Analysis exceeded {timeout}s — file may be unreadable or analysis stalled"
+        except (EOFError, OSError) as exc:
+            message = f"Analysis worker exited or could not communicate ({exc or 'connection closed'})"
+        except BaseException:
+            self.close(graceful=False)
+            raise
+
+        self.close(graceful=False)
+        return {
+            "synapse": ("error", message) if needs_synapse else None,
+            "vi": ("error", message) if needs_vi else None,
+        }
 
 
 def analyze_one(
     filepath, needs_synapse=True, needs_vi=False, timeout=ANALYSIS_TIMEOUT_SECONDS
 ):
-    """Analyzes one file with a hard timeout, running whichever of
-    Synapse/VI is requested. A file that hangs (rather than cleanly
-    erroring) will be forcibly killed after `timeout` seconds —
-    protects a multi-day unattended run from stalling forever on one
-    bad file. The timeout applies to BOTH analyses together, since
-    they share one subprocess.
-
-    Always returns a dict {'synapse': (status, payload) or None,
-    'vi': (status, payload) or None} -- does NOT raise on a per-
-    analysis failure, since one can fail while the other succeeds.
-    Callers inspect each key independently.
-    """
-    import multiprocessing
-
-    result_queue = multiprocessing.Queue()
-    proc = multiprocessing.Process(
-        target=_analyze_one_impl, args=(filepath, result_queue, needs_synapse, needs_vi)
-    )
-    proc.start()
-    proc.join(timeout=timeout)
-
-    if proc.is_alive():
-        proc.terminate()
-        proc.join(timeout=5)
-        if proc.is_alive():
-            proc.kill()
-        msg = f"Analysis exceeded {timeout}s — file likely corrupt or unreadable"
-        return {
-            "synapse": ("error", msg) if needs_synapse else None,
-            "vi": ("error", msg) if needs_vi else None,
-        }
-
-    if result_queue.empty():
-        msg = "Analysis process exited without a result (crashed)"
-        return {
-            "synapse": ("error", msg) if needs_synapse else None,
-            "vi": ("error", msg) if needs_vi else None,
-        }
-
-    return result_queue.get()
+    """Run a single standalone analysis using the same worker implementation."""
+    with AnalysisWorker() as worker:
+        return worker.analyze(filepath, needs_synapse, needs_vi, timeout)
 
 
 def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
@@ -454,32 +494,33 @@ def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
         return
 
     format_timings = {}
-    for ext, filepaths in candidates.items():
-        successes = 0
-        print(f"Timing {ext} samples...")
-        for filepath in filepaths:
-            if successes >= samples_per_format:
-                break
-            # estimate mode times Synapse only (needs_synapse=True is
-            # the default) -- VI's cost is a separate, optional add-on,
-            # not part of the core "how long will this take" estimate.
-            t_start = time.time()
-            result = analyze_one(filepath)
-            elapsed = time.time() - t_start
-            status, payload = result["synapse"]
-            if status == "ok":
-                format_timings.setdefault(ext, []).append(elapsed)
-                print(f"  {ext}: {elapsed:.1f}s  ({os.path.basename(filepath)})")
-                successes += 1
-            else:
+    with AnalysisWorker() as worker:
+        for ext, filepaths in candidates.items():
+            successes = 0
+            print(f"Timing {ext} samples...")
+            for filepath in filepaths:
+                if successes >= samples_per_format:
+                    break
+                # estimate mode times Synapse only (needs_synapse=True is
+                # the default) -- VI's cost is a separate, optional add-on,
+                # not part of the core "how long will this take" estimate.
+                t_start = time.time()
+                result = worker.analyze(filepath)
+                elapsed = time.time() - t_start
+                status, payload = result["synapse"]
+                if status == "ok":
+                    format_timings.setdefault(ext, []).append(elapsed)
+                    print(f"  {ext}: {elapsed:.1f}s  ({os.path.basename(filepath)})")
+                    successes += 1
+                else:
+                    print(
+                        f"  {ext}: FAILED ({os.path.basename(filepath)}) — {payload} — retrying with another file..."
+                    )
+            if successes == 0:
                 print(
-                    f"  {ext}: FAILED ({os.path.basename(filepath)}) — {payload} — retrying with another file..."
+                    f"  {ext}: all {len(filepaths)} candidate samples failed — no timing available for this format"
                 )
-        if successes == 0:
-            print(
-                f"  {ext}: all {len(filepaths)} candidate samples failed — no timing available for this format"
-            )
-        print()
+            print()
 
     if not format_timings:
         print("All sample analyses failed for every format. Cannot estimate.")
@@ -518,7 +559,7 @@ def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
     print(f"{'=' * 40}\n")
 
 
-def get_unanalyzed_tracks(conn, plex, limit=None):
+def get_unanalyzed_tracks(conn, plex, limit=None, *, vi_available=None):
     """
     Returns tracks needing EITHER Synapse or VI (or both) -- most
     tracks need both together in the common case, but resuming a
@@ -549,7 +590,8 @@ def get_unanalyzed_tracks(conn, plex, limit=None):
     )
     synapse_skip = already_synapse_done | already_synapse_failed
 
-    vi_available = vi_model_available()
+    if vi_available is None:
+        vi_available = vi_model_available()
     already_vi_done = set()
     if vi_available:
         already_vi_done = set(
@@ -619,6 +661,7 @@ def _write_with_retry(conn, sql, params, max_attempts=5, base_delay=0.5):
 def run_analysis(conn, plex, limit=None):
     print("MusicMind for Plex - Synapse + VI Audio Analysis")
     print("=" * 40)
+    print(f"Analyzing up to the first {MAX_ANALYSIS_AUDIO_SECONDS // 60} minutes of each track.")
 
     vi_available = vi_model_available()
     if vi_available:
@@ -640,7 +683,7 @@ def run_analysis(conn, plex, limit=None):
         conn.commit()
         print(f"Cleared {synapse_errors_cleared} Synapse and {vi_errors_cleared} VI errors for retry.\n")
 
-    tracks = get_unanalyzed_tracks(conn, plex, limit=limit)
+    tracks = get_unanalyzed_tracks(conn, plex, limit=limit, vi_available=vi_available)
     total = len(tracks)
     print(f"Tracks to analyze: {total}\n")
 
@@ -648,6 +691,12 @@ def run_analysis(conn, plex, limit=None):
         print("All tracks already analyzed!")
         return
 
+    with AnalysisWorker() as worker:
+        _run_analysis_tracks(conn, tracks, vi_available, worker)
+
+
+def _run_analysis_tracks(conn, tracks, vi_available, worker):
+    total = len(tracks)
     synapse_done = synapse_failed = 0
     vi_done = vi_failed = 0
     processed = 0
@@ -664,7 +713,7 @@ def run_analysis(conn, plex, limit=None):
         duration_ms,
     ) in tracks:
         track_timeout = get_timeout_for_duration(duration_ms)
-        result = analyze_one(
+        result = worker.analyze(
             filepath,
             needs_synapse=needs_synapse,
             needs_vi=needs_vi,

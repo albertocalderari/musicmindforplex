@@ -183,7 +183,7 @@
               return `<tr>
                 <td>${t.title}</td>
                 <td>${t.artist}</td>
-                <td>${t.bpm !== null ? t.bpm : '<span class="no-data">—</span>'}</td>
+                <td>${t.bpm != null ? Math.round(t.bpm) : '<span class="no-data">—</span>'}</td>
                 <td>${t.danceability !== null ? t.danceability : '<span class="no-data">—</span>'}</td>
                 <td>${t.p_voice !== null ? t.p_voice : '<span class="no-data">—</span>'}</td>
                 <td class="${verdictClass}">${t.vi_verdict || '<span class="no-data">not analyzed</span>'}</td>

@@ -119,5 +119,8 @@ def init_all(conn, db_path=None):
         conn.execute("ALTER TABLE query_log ADD COLUMN intent TEXT")
     except Exception:
         pass  # column already exists
+    from musicmind.for_you import init_table as init_for_you
+
+    init_for_you(conn)
     conn.commit()
     print(f"Database ready: {db_path or 'MusicMind database'}\n")

@@ -22,6 +22,14 @@ OPENAI_KEY = "YOUR_OPENAI_API_KEY"  # sk-proj-...
 # Get a free API key at https://www.last.fm/api/account/create
 LASTFM_KEY = ""  # from last.fm/api — leave blank to disable
 LASTFM_USER = ""  # your last.fm username — leave blank to disable
+LASTFM_HOURLY_ENABLED = True  # automatic sync at startup and on the hour
+
+# Daily 30-song "For You" playlist (runs while the web server is running).
+# These settings can also be overridden with environment variables.
+FOR_YOU_ENABLED = True
+FOR_YOU_TIMEZONE = "Europe/London"  # local midnight, including daylight saving
+FOR_YOU_ACCOUNT_ID = 1  # Plex local account ID; 1 is the server owner
+FOR_YOU_MODEL = "gpt-4o-mini"
 
 # Optional: translate Plex-reported file paths to local paths.
 # Needed when Plex runs on a different OS or machine than MusicMind

@@ -7,6 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from musicmind.paths import PROJECT_ROOT
+from musicmind.for_you import for_you_lifespan
+from musicmind.lastfm.scheduler import lastfm_lifespan
 from musicmind_ui.job_definitions import JOB_GROUPS
 from musicmind_ui.state import UI
 from musicmind_ui.views import (
@@ -109,6 +111,8 @@ app = rx.App(
     stylesheets=["/reflex.css"],
     head_components=[rx.el.script(THEME_BOOTSTRAP)],
 )
+app.register_lifespan_task(for_you_lifespan)
+app.register_lifespan_task(lastfm_lifespan)
 for page, route, on_load in [
     (home, "/", UI.home_load),
     (stats_page, "/stats", UI.stats_load),
