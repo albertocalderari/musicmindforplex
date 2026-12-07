@@ -135,6 +135,53 @@ def test_model_gets_taste_date_news_events_and_only_owned_candidates(database, c
     assert request["context"] == context
     assert request["taste"] == profile
     assert len(result) == 30
+    response_format = client.chat.completions.create.call_args.kwargs["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    array = response_format["json_schema"]["schema"]["properties"]["tracks"]
+    assert array["minItems"] == array["maxItems"] == 30
+    assert set(array["items"]["properties"]["rating_key"]["enum"]) == {str(t["rating_key"]) for t in pool}
+    assert set(array["items"]["properties"]["source_url"]["enum"]) == {
+        None, context["news"][0]["url"], context["events"][0]["url"]}
+
+
+@pytest.mark.parametrize("status", [None, 408, 409, 429, 500, 503])
+def test_transient_openai_errors_retry_before_fallback(database, context, monkeypatch, status):
+    import httpx
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    failure = (for_you.openai.APIConnectionError(request=request) if status is None
+               else for_you.openai.APIStatusError("PRIVATE_PROVIDER_MESSAGE",
+                    response=httpx.Response(status, request=request), body=None))
+    monkeypatch.setattr(for_you.time, "sleep", Mock())
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    client = client_for(daily_choices(context))
+    valid = client.chat.completions.create.return_value
+    client.chat.completions.create.side_effect = [failure, failure, valid]
+    result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
+                               plex=Mock(machineIdentifier="server"), client=client)
+    assert not result["fallback"]
+    assert client.chat.completions.create.call_count == 3
+    assert [call.args[0] for call in for_you.time.sleep.call_args_list] == [1, 2]
+
+
+@pytest.mark.parametrize("status,code,attempts", [(401, None, 1), (400, None, 1),
+                                                (429, "insufficient_quota", 1), (503, None, 3)])
+def test_openai_retries_are_bounded_and_diagnostics_are_safe(database, context, monkeypatch, caplog,
+                                                           status, code, attempts):
+    import httpx
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    failure = for_you.openai.APIStatusError("PRIVATE_PROVIDER_MESSAGE",
+        response=httpx.Response(status, request=request), body={"code": code})
+    monkeypatch.setattr(for_you.time, "sleep", Mock())
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    client = Mock()
+    client.chat.completions.create.side_effect = failure
+    result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
+                               plex=Mock(machineIdentifier="server"), client=client)
+    assert result["fallback"]
+    assert client.chat.completions.create.call_count == attempts
+    assert result["selection_errors"][-1]["http_status"] == status
+    assert "PRIVATE_PROVIDER_MESSAGE" not in caplog.text + json.dumps(result)
 
 
 def test_available_news_and_history_must_both_be_used(database, context):
@@ -155,6 +202,32 @@ def test_compilations_do_not_become_a_favourite_artist(database):
         conn.execute("UPDATE tracks SET artist='Various Artists',play_count=999 WHERE rating_key='1'")
         _, profile = for_you.candidates(conn, NOW)
     assert "various artists" not in profile["favourite_artists"]
+
+
+def test_events_sharing_a_url_accept_either_supplied_year(database, context):
+    context["events"].append({**context["events"][0], "year": 1950})
+    with sqlite3.connect(database) as conn:
+        pool, profile = for_you.candidates(conn, NOW)
+    # The reason cites 1967, which must not be overwritten by the second event.
+    assert len(for_you.choose_tracks(pool, profile, context,
+                                    client_for(daily_choices(context)), "test-model")) == 30
+
+
+@pytest.mark.parametrize("content,code", [
+    ("not JSON", "invalid_json"),
+    ("null", "invalid_shape"),
+    ('{"tracks":null}', "wrong_count"),
+    (json.dumps({"tracks": [None] * 30}), "invalid_pick"),
+    (json.dumps({"tracks": [{**choice(1), "source_url": []}] * 30}), "invalid_source"),
+])
+def test_bad_response_shapes_have_controlled_diagnostics(database, context, content, code):
+    with sqlite3.connect(database) as conn:
+        pool, profile = for_you.candidates(conn, NOW)
+    client = client_for([])
+    client.chat.completions.create.return_value.choices[0].message.content = content
+    with pytest.raises(for_you.SelectionValidationError) as caught:
+        for_you.choose_tracks(pool, profile, context, client, "test-model")
+    assert caught.value.code == code
 
 
 def test_context_discards_stale_and_future_news(monkeypatch):
@@ -254,6 +327,49 @@ def test_dry_run_and_fallback_do_not_publish_or_consume_picks(database, context,
     publish.assert_not_called()
     with sqlite3.connect(database) as conn:
         assert conn.execute("SELECT COUNT(*) FROM for_you_runs").fetchone()[0] == 0
+
+
+def test_invalid_selection_retries_once_with_feedback(database, context, monkeypatch):
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    client = client_for(daily_choices(context))
+    valid = client.chat.completions.create.return_value
+    invalid = client_for([choice(1)] * 30).chat.completions.create.return_value
+    client.chat.completions.create.side_effect = [invalid, valid]
+    result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
+                               plex=Mock(machineIdentifier="server"), client=client)
+    assert not result["fallback"]
+    assert len(result["tracks"]) == 30
+    assert result["selection_errors"][0]["code"] == "duplicate_track"
+    assert client.chat.completions.create.call_count == 2
+    retry = client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+    assert "Pick 2 repeats an earlier song" in retry
+
+
+def test_failed_validation_is_saved_without_model_text_or_credentials(database, context, monkeypatch, caplog):
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    monkeypatch.setattr("musicmind.plex.history.sync_history", Mock())
+    publish = Mock()
+    monkeypatch.setattr(for_you, "publish_playlist", publish)
+    secret = "PRIVATE_MODEL_TEXT_AND_TOKEN"
+    choices = daily_choices(context)
+    choices[0]["source_url"] = "https://example.test/?token=" + secret
+    choices[0]["reason"] = secret
+    client = client_for(choices)
+    settings = for_you.Settings(database)
+    result = for_you.run_daily(settings, now=NOW, plex=Mock(machineIdentifier="server"), client=client)
+    assert result["fallback"]
+    assert client.chat.completions.create.call_count == 2
+    assert [e["code"] for e in result["selection_errors"]] == ["unknown_source", "unknown_source"]
+    assert "Pick 1 cited an unknown source" in caplog.text
+    assert secret not in caplog.text
+    with sqlite3.connect(database) as conn:
+        stored = conn.execute("SELECT payload FROM for_you_runs").fetchone()[0]
+        assert secret not in stored
+        assert json.loads(stored)["selection_errors"] == result["selection_errors"]
+    # Reading a completed day still cannot regenerate picks or publish again.
+    for_you.run_daily(settings, now=NOW, plex=Mock(), client=client)
+    assert publish.call_count == 1
+    assert client.chat.completions.create.call_count == 2
 
 
 @pytest.mark.parametrize("status", ["pending", "completed"])
