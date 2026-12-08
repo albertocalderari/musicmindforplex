@@ -42,11 +42,16 @@ Type "late night psychedelic soul" and get a playlist. Ask for an upbeat running
 
 ## Daily For You playlist
 
-The web server automatically refreshes **For You** with exactly 30 songs at
+The web server checks whether to refresh **For You** with exactly 30 songs at
 **00:00 Europe/London**, including daylight-saving changes. Restart MusicMind
 after upgrading to start the scheduler. Keep the server running overnight;
 if it was offline at midnight, it creates today's picks when it starts again.
 The same Plex playlist is updated in place, so Plexamp favourites keep working.
+MusicMind keeps the current mix if Plex records a play of any of its songs
+since it was published, for the configured Plex account. Plex track history
+also counts plays from albums, searches, and other playlists. MusicMind
+checks before generating and again before publishing. If Plex history is
+unavailable, MusicMind retries the check before replacing the mix.
 
 Picks use your library, ratings, and imported Plex, Last.fm, and iTunes listening
 history, including listening anniversaries. Each run first refreshes Plex history

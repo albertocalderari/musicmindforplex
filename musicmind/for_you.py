@@ -385,7 +385,49 @@ def publish_playlist(plex, payload, library_name):
     actual = playlist.items()
     if len(actual) != TRACK_COUNT or {str(t.ratingKey) for t in actual} != {str(t.ratingKey) for t in tracks}:
         raise RuntimeError(f"Plex did not save all {TRACK_COUNT} daily recommendations.")
+    # Adding missing songs preserves the positions of songs already present.
+    # Explicitly apply the new sequence while keeping the Plex playlist ID.
+    for index, track in enumerate(tracks):
+        if str(actual[index].ratingKey) != str(track.ratingKey):
+            playlist.moveItem(track, after=tracks[index - 1] if index else None)
+            playlist.reload()
+            actual = playlist.items()
+            if len(actual) != TRACK_COUNT or str(actual[index].ratingKey) != str(track.ratingKey):
+                raise RuntimeError("Plex did not save the daily playlist order.")
+    if [str(t.ratingKey) for t in actual] != [str(t.ratingKey) for t in tracks]:
+        raise RuntimeError("Plex did not save the daily playlist order.")
     playlist.editSummary(playlist_summary(payload))
+
+
+def current_mix_listened(conn, plex, library_name, account_id):
+    """Use Plex track plays as a proxy for listening to the current mix."""
+    playlists = [playlist for playlist in plex.playlists() if playlist.title == "For You"]
+    if not playlists:
+        return False
+    if len(playlists) != 1 or playlists[0].smart or playlists[0].playlistType != "audio":
+        raise ValueError("Expected one regular For You music playlist.")
+    playlist = playlists[0]
+    keys = {str(track.ratingKey) for track in playlist.items()}
+    if not keys:
+        return False
+
+    since = playlist.updatedAt or playlist.addedAt
+    saved = conn.execute("""SELECT completed_at,payload FROM for_you_runs
+        WHERE status='completed' AND completed_at IS NOT NULL
+        ORDER BY day DESC LIMIT 1""").fetchone()
+    if saved and keys == {str(track["rating_key"]) for track in json.loads(saved[1])["tracks"]}:
+        since = datetime.fromisoformat(saved[0])
+    if not isinstance(since, datetime):
+        raise ValueError("The current For You mix has no publication timestamp.")
+
+    library = plex.library.section(library_name)
+    # Plex stores plays to the second and queries strictly after mindate.
+    cutoff = int(since.timestamp())
+    history = plex.history(accountID=account_id, librarySectionID=library.key,
+                           mindate=datetime.fromtimestamp(cutoff - 1, timezone.utc))
+    return any(item.type == "track" and str(item.ratingKey) in keys
+               and isinstance(item.viewedAt, datetime) and item.viewedAt.timestamp() >= cutoff
+               for item in history)
 
 
 def run_daily(settings=None, *, now=None, dry_run=False, plex=None, client=None):
@@ -401,9 +443,6 @@ def run_daily(settings=None, *, now=None, dry_run=False, plex=None, client=None)
             stored = conn.execute("SELECT status,payload FROM for_you_runs WHERE day=?", (day,)).fetchone()
             if stored and len(json.loads(stored[1])["tracks"]) != TRACK_COUNT:
                 # An older three-song run must not satisfy the new daily count.
-                if not dry_run:
-                    conn.execute("DELETE FROM for_you_runs WHERE day=?", (day,))
-                    conn.commit()
                 stored = None
             if stored and stored[0] == "completed":
                 return {"status": "completed", **json.loads(stored[1])}
@@ -411,6 +450,15 @@ def run_daily(settings=None, *, now=None, dry_run=False, plex=None, client=None)
             if plex is None:
                 from plexapi.server import PlexServer
                 plex = PlexServer(config.PLEX_URL, config.PLEX_TOKEN, timeout=30)
+
+            def keep_listened_mix():
+                if current_mix_listened(conn, plex, config.MUSIC_LIB, settings.account_id):
+                    log.info("For You kept for %s: a track from the current mix was played.", day)
+                    return {"status": "listened", "day": day}
+                return None
+
+            if kept := keep_listened_mix():
+                return kept
             if stored:
                 payload = json.loads(stored[1])
             else:
@@ -465,8 +513,12 @@ def run_daily(settings=None, *, now=None, dry_run=False, plex=None, client=None)
                            "context": context, "fallback": fallback, "selection_errors": selection_errors}
             if dry_run:
                 return {"status": "preview", **payload}
-            conn.execute("INSERT OR IGNORE INTO for_you_runs(day,status,payload) VALUES (?,'pending',?)",
-                         (day, json.dumps(payload)))
+            # Recheck before writing in case a play was logged during selection.
+            if kept := keep_listened_mix():
+                return kept
+            conn.execute("""INSERT INTO for_you_runs(day,status,payload) VALUES (?,'pending',?)
+                ON CONFLICT(day) DO UPDATE SET status='pending', payload=excluded.payload, completed_at=NULL""",
+                (day, json.dumps(payload)))
             conn.commit()
             publish_playlist(plex, payload, config.MUSIC_LIB)
             conn.execute("UPDATE for_you_runs SET status='completed',completed_at=? WHERE day=?",
@@ -489,7 +541,7 @@ def scheduler_loop(stop, settings):
         try:
             result = run_daily(settings)
             current = datetime.now(zone)
-            if result["status"] == "completed":
+            if result["status"] in {"completed", "listened"}:
                 delay = seconds_to_midnight(current) if result["day"] == current.date().isoformat() else 1
             else:
                 delay = 300

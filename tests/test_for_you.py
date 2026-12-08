@@ -1,6 +1,6 @@
 """Daily picks, repeat prevention, publication recovery and midnight scheduling."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 import threading
@@ -158,7 +158,7 @@ def test_transient_openai_errors_retry_before_fallback(database, context, monkey
     valid = client.chat.completions.create.return_value
     client.chat.completions.create.side_effect = [failure, failure, valid]
     result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
-                               plex=Mock(machineIdentifier="server"), client=client)
+                               plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert not result["fallback"]
     assert client.chat.completions.create.call_count == 3
     assert [call.args[0] for call in for_you.time.sleep.call_args_list] == [1, 2]
@@ -177,7 +177,7 @@ def test_openai_retries_are_bounded_and_diagnostics_are_safe(database, context, 
     client = Mock()
     client.chat.completions.create.side_effect = failure
     result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
-                               plex=Mock(machineIdentifier="server"), client=client)
+                               plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert result["fallback"]
     assert client.chat.completions.create.call_count == attempts
     assert result["selection_errors"][-1]["http_status"] == status
@@ -267,19 +267,35 @@ def fake_plex(keys):
         for track in old:
             items.remove(track)
     playlist.removeItems.side_effect = remove
+    def move(track, after=None):
+        item = next(t for t in items if t.ratingKey == track.ratingKey)
+        items.remove(item)
+        index = next(i + 1 for i, t in enumerate(items) if t.ratingKey == after.ratingKey) if after else 0
+        items.insert(index, item)
+    playlist.moveItem.side_effect = move
     plex.playlists.return_value = [playlist]
     return plex, playlist
 
 
 def test_publish_preserves_playlist_and_converges_after_partial_update():
-    plex, playlist = fake_plex([1, 31, 32, 33])
+    plex, playlist = fake_plex([30, 2, 31, 1])
     for_you.publish_playlist(plex, payload(range(1, 31)), "Music")
-    assert {t.ratingKey for t in playlist.items()} == set(range(1, 31))
+    assert [t.ratingKey for t in playlist.items()] == list(range(1, 31))
     plex.createPlaylist.assert_not_called()
     playlist.delete.assert_not_called()
+    moves = playlist.moveItem.call_count
     for_you.publish_playlist(plex, payload(range(1, 31)), "Music")
     assert len(playlist.items()) == 30
+    assert playlist.moveItem.call_count == moves
     assert "2026-12-03" in playlist.editSummary.call_args.args[0]
+
+
+def test_publish_rejects_an_order_update_that_plex_ignored():
+    plex, playlist = fake_plex(list(range(30, 0, -1)))
+    playlist.moveItem.side_effect = None
+    with pytest.raises(RuntimeError, match="playlist order"):
+        for_you.publish_playlist(plex, payload(range(1, 31)), "Music")
+    playlist.editSummary.assert_not_called()
 
 
 def test_missing_plex_track_does_not_modify_old_playlist():
@@ -298,7 +314,7 @@ def test_run_persists_pending_picks_and_retries_without_ai(database, context, mo
     monkeypatch.setattr(for_you, "publish_playlist", publish)
     client = client_for(daily_choices(context))
     settings = for_you.Settings(database)
-    plex = Mock(machineIdentifier="server")
+    plex = Mock(machineIdentifier="server", playlists=Mock(return_value=[]))
     with pytest.raises(RuntimeError):
         for_you.run_daily(settings, now=NOW, plex=plex, client=client)
     with sqlite3.connect(database) as conn:
@@ -319,7 +335,7 @@ def test_dry_run_and_fallback_do_not_publish_or_consume_picks(database, context,
     client = Mock()
     client.chat.completions.create.side_effect = RuntimeError("offline")
     result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
-                               plex=Mock(machineIdentifier="server"), client=client)
+                               plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert result["status"] == "preview"
     assert result["fallback"]
     assert len(result["tracks"]) == len({_identity(t) for t in result["tracks"]}) == 30
@@ -336,7 +352,7 @@ def test_invalid_selection_retries_once_with_feedback(database, context, monkeyp
     invalid = client_for([choice(1)] * 30).chat.completions.create.return_value
     client.chat.completions.create.side_effect = [invalid, valid]
     result = for_you.run_daily(for_you.Settings(database), now=NOW, dry_run=True,
-                               plex=Mock(machineIdentifier="server"), client=client)
+                               plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert not result["fallback"]
     assert len(result["tracks"]) == 30
     assert result["selection_errors"][0]["code"] == "duplicate_track"
@@ -356,7 +372,7 @@ def test_failed_validation_is_saved_without_model_text_or_credentials(database, 
     choices[0]["reason"] = secret
     client = client_for(choices)
     settings = for_you.Settings(database)
-    result = for_you.run_daily(settings, now=NOW, plex=Mock(machineIdentifier="server"), client=client)
+    result = for_you.run_daily(settings, now=NOW, plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert result["fallback"]
     assert client.chat.completions.create.call_count == 2
     assert [e["code"] for e in result["selection_errors"]] == ["unknown_source", "unknown_source"]
@@ -381,7 +397,7 @@ def test_old_three_song_run_is_replaced_with_30(database, context, monkeypatch, 
     monkeypatch.setattr("musicmind.plex.history.sync_history", Mock())
     monkeypatch.setattr(for_you, "publish_playlist", Mock())
     result = for_you.run_daily(for_you.Settings(database), now=NOW,
-                               plex=Mock(machineIdentifier="server"), client=client_for(daily_choices(context)))
+                               plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client_for(daily_choices(context)))
     assert len(result["tracks"]) == 30
     with sqlite3.connect(database) as conn:
         saved = json.loads(conn.execute("SELECT payload FROM for_you_runs").fetchone()[0])
@@ -393,6 +409,50 @@ def test_shared_lock_prevents_concurrent_generation(database):
         assert acquired
         result = for_you.run_daily(for_you.Settings(database), now=NOW)
         assert result["status"] == "busy"
+
+
+@pytest.mark.parametrize("played_during_selection", [False, True])
+def test_played_mix_stays_in_plex(database, context, monkeypatch, played_during_selection):
+    plex, playlist = fake_plex(range(31, 61))
+    prior = NOW - timedelta(days=2)
+    # A later Plex metadata edit must not hide a play since publication.
+    playlist.updatedAt = NOW
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO for_you_runs VALUES (?,'completed',?,?)",
+                     (prior.date().isoformat(), json.dumps(payload(range(31, 61))), prior.isoformat()))
+    play = SimpleNamespace(type="track", ratingKey=31, viewedAt=prior + timedelta(hours=1))
+    other = SimpleNamespace(type="track", ratingKey=99, viewedAt=NOW)
+    older = SimpleNamespace(type="track", ratingKey=31, viewedAt=prior - timedelta(hours=1))
+    plex.history.side_effect = [[other, older], [play]] if played_during_selection else [[play]]
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    monkeypatch.setattr("musicmind.plex.history.sync_history", Mock())
+    client = client_for(daily_choices(context))
+    result = for_you.run_daily(for_you.Settings(database, account_id=7), now=NOW, plex=plex, client=client)
+    assert result == {"status": "listened", "day": NOW.date().isoformat()}
+    assert plex.history.call_args.kwargs["accountID"] == 7
+    assert plex.history.call_args.kwargs["mindate"] == prior - timedelta(seconds=1)
+    assert client.chat.completions.create.call_count == int(played_during_selection)
+    playlist.addItems.assert_not_called()
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM for_you_runs").fetchone()[0] == 1
+
+
+def test_unplayed_mix_can_refresh_but_history_failure_preserves_it(database, context, monkeypatch):
+    plex, playlist = fake_plex(range(31, 61))
+    playlist.updatedAt = NOW - timedelta(days=1)
+    plex.history.side_effect = ConnectionError("Plex history unavailable")
+    monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
+    monkeypatch.setattr("musicmind.plex.history.sync_history", Mock())
+    client = client_for(daily_choices(context))
+    settings = for_you.Settings(database)
+    with pytest.raises(ConnectionError):
+        for_you.run_daily(settings, now=NOW, plex=plex, client=client)
+    client.chat.completions.create.assert_not_called()
+    playlist.addItems.assert_not_called()
+    plex.history.side_effect = None
+    plex.history.return_value = []
+    assert for_you.run_daily(settings, now=NOW, plex=plex, client=client)["status"] == "completed"
+    assert [t.ratingKey for t in playlist.items()] == list(range(1, 31))
 
 
 @pytest.mark.parametrize("day,hours", [("2026-03-29", 23), ("2026-10-25", 25), ("2026-12-03", 24)])
