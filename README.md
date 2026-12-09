@@ -54,9 +54,9 @@ checks before generating and again before publishing. If Plex history is
 unavailable, MusicMind retries the check before replacing the mix.
 
 Picks use your library, ratings, and imported Plex, Last.fm, and iTunes listening
-history, including listening anniversaries. Each run first refreshes Plex history
-for the selected account. Last.fm automatically syncs at startup and every hour
-while MusicMind is running, when its API key and username are configured. Import updated
+history, including listening anniversaries. MusicMind refreshes Plex history for
+the selected account at startup and on the hour. Last.fm automatically syncs at
+startup and every hour when its API key and username are configured. Import updated
 iTunes exports to include new listening from that source. "Past events" means
 historical events on this calendar date, alongside your listening anniversaries.
 [BBC News headlines](https://feeds.bbci.co.uk/news/rss.xml) and

@@ -14,7 +14,7 @@ JOB_GROUPS = [
     ("Library", "Run individual library and listening-history updates.", [
         ("ingest", "Sync Plex library", "Imports Plex's current library into MusicMind's local index."),
         ("plex_history", "Sync Plex listening history", "Imports dated music plays retained by Plex for the server owner."),
-        ("lastfm", "Sync Last.fm", "Updates listening history and recent play counts."),
+        ("lastfm", "Sync Last.fm", "Imports plays and loved tracks. The API key owner needs an active Last.fm Pro subscription."),
     ]),
     ("Enrichment", "Add descriptive metadata used by search, charts, and playlist matching.", [
         ("mbenrich", "MusicBrainz enrichment", "Matches artists to verified MusicBrainz records."),

@@ -24,7 +24,7 @@ The comments below supplement the original source review. The live page at `http
 
 Use Full sync's horizontal-rule treatment across Admin: thin, theme-aware separators above major sections and between tools or data transfers. Prefer open sections over repeated bordered cards. Keep consistent spacing around each rule and avoid doubled adjacent borders.
 
-Preserve Synapse's original dark teal gradient tile, compact controls, and network artwork as the deliberate feature-surface exception. Activity stays a compact ruled status strip, with its label and idle summary sharing a row where space permits; active job rows appear underneath. Library Operations stays collapsed initially with a right-aligned chevron that rotates when opened. Preserve keyboard focus, reduced-motion behavior, and mobile touch targets.
+Preserve Synapse's original dark teal gradient tile, compact controls, and network artwork as the deliberate feature-surface exception. Activity stays a compact ruled status strip, with its label and idle summary sharing a row where space permits; active job rows appear underneath. Library Operations opens by default and can collapse using its right-aligned chevron. Preserve keyboard focus, reduced-motion behavior, and mobile touch targets.
 
 Help users answer three questions immediately: What is running? What should I run for my task? What happened after I ran it?
 

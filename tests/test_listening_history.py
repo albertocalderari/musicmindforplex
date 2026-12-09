@@ -65,3 +65,27 @@ def test_plex_sync_failure_does_not_create_partial_history(tmp_path):
     with pytest.raises(RuntimeError):
         sync_history(plex, str(database), 'Music')
     assert not database.exists()
+
+
+def test_hourly_plex_refresh_uses_selected_account_and_recovers_next_hour(monkeypatch):
+    from unittest.mock import Mock
+
+    import config
+    from plexapi import server
+    from musicmind.plex import scheduler
+
+    monkeypatch.setenv("FOR_YOU_ACCOUNT_ID", "7")
+    monkeypatch.setenv("FOR_YOU_ENABLED", "false")
+    plex = Mock()
+    monkeypatch.setattr(server, "PlexServer", Mock(return_value=plex))
+    refresh = Mock(side_effect=[ConnectionError("offline"), {"added": 3}])
+    monkeypatch.setattr(scheduler, "sync_history", refresh)
+    monkeypatch.setattr(scheduler.time, "time", Mock(side_effect=[3660, 7207]))
+    stop = Mock()
+    stop.is_set.side_effect = [False, False, True]
+
+    scheduler.hourly_loop(stop)
+
+    assert refresh.call_count == 2
+    refresh.assert_called_with(plex, config.DB_PATH, config.MUSIC_LIB, 7)
+    assert [call.args[0] for call in stop.wait.call_args_list] == [3540, 3593]

@@ -1,8 +1,10 @@
 """Hourly in-process syncing, shared exclusion, and safe API failure recovery."""
 
 import asyncio
+import io
 import sqlite3
 import threading
+import urllib.error
 from unittest.mock import Mock
 
 import pytest
@@ -83,6 +85,38 @@ def scrobble_page(page, total_pages=2):
     return {"recenttracks": {"track": [{"date": {"uts": str(200 - page)},
         "artist": {"#text": "Artist"}, "name": f"Song {page}", "album": {"#text": "Album"}}],
         "@attr": {"totalPages": str(total_pages), "total": str(total_pages)}}}
+
+
+def test_pro_required_reports_cause_without_retrying_or_logging_credentials(
+    database, monkeypatch, capsys
+):
+    monkeypatch.setattr(sync, "API_KEY", "private-api-key")
+    sleep = Mock()
+    monkeypatch.setattr(sync.time, "sleep", sleep)
+
+    def forbidden(url, timeout):
+        raise urllib.error.HTTPError(
+            url,
+            403,
+            "Forbidden",
+            None,
+            io.BytesIO(b'{"error":33,"message":"Pro Required"}'),
+        )
+
+    request = Mock(side_effect=forbidden)
+    monkeypatch.setattr(sync.urllib.request, "urlopen", request)
+    with sqlite3.connect(database) as conn:
+        sync.set_last_sync(conn, 100)
+        with pytest.raises(RuntimeError, match="cursor unchanged"):
+            sync.sync_scrobbles(conn)
+        assert sync.get_last_sync(conn) == 100
+
+    output = capsys.readouterr().out
+    assert "HTTP 403 (error 33)" in output
+    assert "active Last.fm Pro subscription" in output
+    assert "private-api-key" not in output
+    request.assert_called_once()
+    sleep.assert_not_called()
 
 
 def test_failed_page_keeps_cursor_and_retry_does_not_duplicate_scrobbles(database, monkeypatch):

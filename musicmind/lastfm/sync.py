@@ -10,6 +10,7 @@ Subsequent runs: only pulls new scrobbles since last sync.
 import sqlite3
 import fcntl
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import json
@@ -74,10 +75,28 @@ def api_call(params):
     url = f"{API_BASE}?{query}"
     for attempt in range(3):
         try:
-            data = json.loads(urllib.request.urlopen(url, timeout=10).read())
-            return data
-        except Exception as e:
-            print(f"  API error (attempt {attempt + 1}): {type(e).__name__}")
+            with urllib.request.urlopen(url, timeout=10) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                try:
+                    error = json.loads(exc.read(8192))
+                except (OSError, ValueError):
+                    error = None
+            code = error.get("error") if isinstance(error, dict) else None
+            if code == 33:
+                print(
+                    f"  Last.fm HTTP {exc.code} (error 33): "
+                    "The API key owner needs an active Last.fm Pro subscription."
+                )
+                return None
+            detail = f"HTTP {exc.code}"
+            if type(code) is int:
+                detail += f" (Last.fm error {code})"
+        except (OSError, ValueError) as exc:
+            detail = type(exc).__name__
+        print(f"  API error (attempt {attempt + 1}): {detail}")
+        if attempt < 2:
             time.sleep(2)
     return None
 

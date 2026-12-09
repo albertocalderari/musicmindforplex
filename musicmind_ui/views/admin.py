@@ -173,8 +173,10 @@ def admin_page():
                                   aria_hidden="true")),
                       rx.box(*[job_entry(name, label, detail) for group, _, items in JOB_GROUPS if group == "Library"
                                for name, label, detail in items if LASTFM_KEY or name != "lastfm"], class_name="job-list"),
-                      rx.cond(not bool(LASTFM_KEY), rx.text("Last.fm sync is unavailable until the integration is configured."), rx.fragment()),
-                      id="library-operations", class_name="job-group admin-section"),
+                      rx.cond(not bool(LASTFM_KEY), rx.text(
+                          "To enable Last.fm sync, configure an API key owned by someone with an active Last.fm Pro subscription."
+                      ), rx.fragment()),
+                      open=True, id="library-operations", class_name="job-group admin-section"),
         rx.box(rx.heading("Library tools", as_="h2", size="5"),
                rx.box(panel("Scan Plex folders", rx.text("Request file discovery in Plex. Sync Plex library imports the current Plex index."),
                             rx.button("Scan Plex folders", on_click=UI.scan_plex, variant="outline")),
