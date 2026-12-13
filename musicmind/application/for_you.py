@@ -176,7 +176,7 @@ def _completion_with_retries(client, **request):
             time.sleep(2 ** (attempt - 1))
 
 
-def choose_tracks(pool, profile, context, client, model, *, feedback=None):
+def choose_tracks(pool, profile, context, client, model, *, feedback=None, track_count=TRACK_COUNT):
     """The model chooses only from eligible owned tracks; validate every key."""
     required_context = [kind for kind in ("news", "events") if context[kind]]
     sources = {s["url"] for kind in required_context for s in context[kind]}
@@ -188,8 +188,8 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None):
     response_format = {"type": "json_schema", "json_schema": {
         "name": "for_you_playlist", "strict": True,
         "schema": {"type": "object", "additionalProperties": False, "required": ["tracks"],
-                   "properties": {"tracks": {"type": "array", "minItems": TRACK_COUNT,
-                       "maxItems": TRACK_COUNT, "items": {
+                   "properties": {"tracks": {"type": "array", "minItems": track_count,
+                       "maxItems": track_count, "items": {
                            "type": "object", "additionalProperties": False,
                            "required": ["rating_key", "reason", "source_url"],
                            "properties": {
@@ -200,7 +200,7 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None):
     response = _completion_with_retries(client,
         model=model, response_format=response_format,
         messages=[{"role": "system", "content": (
-            f"Choose exactly {TRACK_COUNT} different songs for a personal daily For You playlist. "
+            f"Choose exactly {track_count} different songs for a personal daily For You playlist. "
             "Use only the supplied candidate rating_key values. Include a broad mix of artists. "
             "Personal taste is essential. Across the playlist use today's date, a sourced historical "
             "event or listening anniversary, and a current news headline when available. "
@@ -231,9 +231,9 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None):
     if not isinstance(document, dict) or "tracks" not in document:
         raise SelectionValidationError("invalid_shape", "The response must be an object containing tracks.")
     choices = document["tracks"]
-    if not isinstance(choices, list) or len(choices) != TRACK_COUNT:
+    if not isinstance(choices, list) or len(choices) != track_count:
         count = len(choices) if isinstance(choices, list) else "a non-list value"
-        raise SelectionValidationError("wrong_count", f"Expected exactly {TRACK_COUNT} recommendations; received {count}.")
+        raise SelectionValidationError("wrong_count", f"Expected exactly {track_count} recommendations; received {count}.")
     available = {str(t["rating_key"]): t for t in pool}
     event_years = {}
     for event in context["events"]:
@@ -354,6 +354,22 @@ def select(pool, profile, context, client, settings):
                 selection_errors.append({"attempt": attempt, "code": exc.code, "detail": str(exc)})
                 log.warning("For You contextual selection rejected (attempt %s/2, %s): %s",
                             attempt, exc.code, exc)
+        if tracks is None and selection_errors[-1]["code"] in {"duplicate_track", "missing_context"}:
+            count = sum(bool(context[kind]) for kind in ("news", "events"))
+            if count:
+                log.info("For You requesting only the %s required context picks.", count)
+                try:
+                    contextual = choose_tracks(pool, profile, context, client, settings.model, track_count=count)
+                except SelectionValidationError as exc:
+                    selection_errors.append({"attempt": 3, "code": exc.code, "detail": str(exc)})
+                    log.warning("For You context picks rejected (%s): %s", exc.code, exc)
+                else:
+                    keys = {str(track["rating_key"]) for track in contextual}
+                    remaining = [track for track in pool if str(track["rating_key"]) not in keys]
+                    mixed = [*contextual, *personal_picks(remaining)][:TRACK_COUNT]
+                    if len(mixed) == TRACK_COUNT:
+                        tracks = mixed
+                        log.info("For You combined %s validated context picks with personal picks.", count)
     except Exception as exc:
         diagnostic = {"code": "selection_error", "error_type": type(exc).__name__}
         if isinstance(exc, openai.APIStatusError):

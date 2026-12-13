@@ -61,6 +61,25 @@ def payload(keys, day="2026-12-03"):
                         "reason": "A reason", "source_url": None} for k in keys]}
 
 
+def test_recovers_context_after_duplicate_and_missing_citations(context):
+    pool = [{"rating_key": str(i), "artist": f"Artist {i}"} for i in range(1, 41)]
+    full = daily_choices(context)
+    duplicate = [*full[:-1], full[0]]
+    uncited = [choice(i) for i in range(1, 31)]
+    client = Mock()
+    client.chat.completions.create.side_effect = [
+        client_for(choices).chat.completions.create.return_value
+        for choices in (duplicate, uncited, full[:2])
+    ]
+    tracks, fallback, errors = for_you.select(pool, {}, context, client, SimpleNamespace(model="test"))
+    assert not fallback
+    assert len(tracks) == len({track["rating_key"] for track in tracks}) == 30
+    assert {track["source_url"] for track in tracks if track["source_url"]} == {
+        context["news"][0]["url"], context["events"][0]["url"],
+    }
+    assert [error["code"] for error in errors] == ["duplicate_track", "missing_context"]
+
+
 def run_daily(settings, *, now, plex, client, dry_run=False):
     from musicmind.application.daily import build
     from musicmind.clients.database import Database
@@ -198,7 +217,7 @@ def test_available_news_and_history_must_both_be_used(database, context):
         pool, profile = for_you.candidates(conn, NOW)
     choices = daily_choices(context)
     choices[1] = choice(2)
-    with pytest.raises(ValueError, match="omitted"):
+    with pytest.raises(ValueError, match="Missing citations for events"):
         for_you.choose_tracks(pool, profile, context, client_for(choices), "test-model")
     choices[1] = choice(2, context["events"][0]["url"])
     choices[1]["reason"] = "A historical event happened today."

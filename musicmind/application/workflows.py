@@ -8,6 +8,7 @@ from musicmind.application.jobs import Jobs
 from musicmind.application.playlist import PLAYLIST_ORDERS, PlaylistEngine, detect_instrumental_intent, search_tracks, sequence_for_flow
 from musicmind.clients.database import Database
 from musicmind.clients.database.console import query_catalogue
+from musicmind.clients.database.daily import DailyStore
 from musicmind.clients.integrations import PlexClient
 from musicmind.application.itunes import import_library, sync_ratings_to_plex
 from musicmind.models.errors import IntegrationUnavailable, InvalidInput, NotFound, PlaylistScanFailed
@@ -204,6 +205,10 @@ class Application:
 
     def playlists(self) -> dict:
         return self.plex.list_playlists()
+
+    def for_you_last_refreshed(self) -> str:
+        completed = DailyStore(self.db).last_completed_at()
+        return f"{completed.day} {completed:%b %Y}" if completed else ""
 
     def scan(self) -> dict:
         try:

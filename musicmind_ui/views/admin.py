@@ -149,12 +149,42 @@ def admin_page(UI):
                                  rx.text("No jobs running", class_name="admin-activity-summary"),
                                  rx.text(UI.running_jobs.length().to_string() + " jobs running",
                                          class_name="admin-activity-summary")),
-                         class_name="admin-activity-heading"),
+                         class_name="admin-activity-heading", role="status"),
                *[rx.cond(UI.running_jobs.contains(name),
                          rx.hstack(rx.text(label), rx.badge("Running"),
                                    rx.button("View details", on_click=UI.select_job(name), variant="outline"),
                                    class_name="admin-activity-row"), rx.fragment()) for name, label in all_jobs],
-               class_name="admin-activity", role="status"),
+               class_name="admin-activity"),
+        rx.hstack(
+            rx.heading("For You logs", as_="h2", size="3"),
+            rx.hstack(
+                rx.button("Scheduled logs", on_click=UI.select_job("for_you"), variant="outline"),
+                rx.button("Refresh logs", on_click=UI.select_job("for_you_refresh"), variant="outline"),
+                rx.button(
+                    rx.icon("play", size=18, aria_hidden="true"),
+                    on_click=UI.start_job("for_you_refresh"),
+                    aria_label="Trigger For You refresh",
+                    title="Trigger For You refresh",
+                    class_name="admin-for-you-trigger",
+                    aria_describedby="admin-for-you-refresh-note",
+                    loading=UI.pending_jobs.contains("for_you_refresh"),
+                    disabled=(UI.pending_jobs.contains("for_you_refresh")
+                              | UI.running_jobs.contains("for_you_refresh")
+                              | UI.running_jobs.contains("for_you")
+                              | UI.running_jobs.contains("plex_history")
+                              | UI.running_jobs.contains("fullsync")),
+                ),
+                class_name="admin-for-you-log-actions",
+            ),
+            rx.box(
+                rx.text("Refresh replaces the current For You mix in Plex.",
+                        id="admin-for-you-refresh-note", class_name="admin-feedback"),
+                rx.text(UI.job_errors.get("for_you_refresh", ""),
+                        role="status", class_name="admin-feedback"),
+                class_name="admin-for-you-log-feedback",
+            ),
+            class_name="admin-for-you-logs",
+        ),
         rx.text("KEEP YOUR LIBRARY CURRENT", class_name="section-kicker"),
         panel("Full sync", rx.text("Scans Plex folders and waits for the scan to finish, then refreshes the Plex index, listening history, metadata, tags, and audio analysis.", class_name="fullsync-description"),
               rx.badge(UI.job_states.get("fullsync", "Loading status")),
@@ -167,20 +197,6 @@ def admin_page(UI):
                                   disabled=UI.running_jobs.contains("fullsync") | fullsync_blocked(UI) | UI.pending_jobs.contains("fullsync"),
                                   loading=UI.pending_jobs.contains("fullsync")),
                         rx.button("View details", on_click=UI.select_job("fullsync"), variant="outline"), class_name="fullsync-actions"), class_name="panel fullsync-tracker"),
-        panel("For You",
-              rx.text("Generate fresh picks and replace the For You playlist in Plex, even if it was already refreshed or played today."),
-              rx.text(UI.job_errors.get("for_you_refresh", ""), role="status", class_name="admin-feedback"),
-              rx.hstack(
-                  rx.badge(UI.job_states.get("for_you_refresh", "Loading status")),
-                  rx.button("Force refresh For You", on_click=UI.start_job("for_you_refresh"),
-                            disabled=UI.pending_jobs.contains("for_you_refresh")
-                            | UI.running_jobs.contains("for_you_refresh")
-                            | UI.running_jobs.contains("for_you")
-                            | UI.running_jobs.contains("plex_history")
-                            | UI.running_jobs.contains("fullsync"),
-                            loading=UI.pending_jobs.contains("for_you_refresh")),
-                  rx.button("View details", on_click=UI.select_job("for_you_refresh"), variant="outline"),
-                  class_name="fullsync-actions")),
         rx.el.details(rx.el.summary(
                           rx.heading("Library Operations", as_="h2", size="4"),
                           rx.icon("chevron-down", size=20, class_name="library-operations-chevron",

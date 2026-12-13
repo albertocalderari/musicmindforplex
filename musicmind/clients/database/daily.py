@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime
+from sqlalchemy import text
 
 from musicmind.clients.database import Database
 from musicmind.clients.database.history import init_daily
@@ -10,6 +11,13 @@ from musicmind.clients.database.history import init_daily
 class DailyStore:
     def __init__(self, db: Database):
         self.db = db
+
+    def last_completed_at(self) -> datetime | None:
+        with self.db.connection() as conn:
+            value = conn.execute(text("""
+                SELECT MAX(completed_at) FROM for_you_runs WHERE status = :status
+            """), {"status": "completed"}).scalar()
+        return datetime.fromisoformat(value) if value else None
 
     def load(self, day):
         with self.db.connection() as conn:

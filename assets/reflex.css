@@ -713,6 +713,19 @@ body, .radix-themes:has(.app-shell) {
 .admin-activity-heading h2 { margin: 0; color: var(--ink); font-size: .875rem; font-weight: 600; }
 .admin-activity-summary { margin: 0 0 0 auto; color: var(--muted); font-size: .875rem; }
 .admin-activity-row { flex-wrap: wrap; gap: .75rem; padding: .5rem 0; }
+.admin-for-you-logs {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  margin: 0 0 1.5rem;
+}
+.admin-for-you-logs h2 { margin: 0; }
+.admin-for-you-log-actions { flex-wrap: wrap; }
+.admin-for-you-log-actions button { min-height: 44px; }
+.admin-for-you-log-actions .admin-for-you-trigger { min-width: 44px; }
+.admin-for-you-log-feedback { flex-basis: 100%; }
+.admin-for-you-log-feedback p { margin: 0; }
 .admin-workspace .fullsync-tracker { padding: 1.5rem 0; border: 0; border-top: 1px solid var(--hairline); border-radius: 0; background: transparent; }
 .admin-workspace #library-tools > .admin-library-tools { border-bottom: 0; }
 .admin-workspace #synapse { margin-top: .5rem; }
@@ -776,4 +789,79 @@ body, .radix-themes:has(.app-shell) {
 @media (max-width: 560px) {
   .settings-page .settings-secret-row, .settings-page .settings-path-row { display: grid; grid-template-columns: minmax(0, 1fr); }
   .settings-secret-row button, .settings-path-row button { justify-self: start; }
+}
+
+.app-shell .home-for-you-action button.home-for-you-refresh,
+.home-for-you-open { min-height: 44px; }
+.home-for-you-controls {
+  display: grid;
+  justify-items: center;
+  gap: 1.35rem;
+  width: clamp(5.75rem, 22vw, 6.5rem);
+  padding-top: .7rem;
+}
+.app-shell .home-for-you-controls button.home-for-you-refresh {
+  width: 100%;
+  padding-inline: .25rem;
+  white-space: normal;
+}
+.home-for-you-open {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent) !important;
+  font-size: .9rem;
+  font-weight: 650;
+}
+.home-for-you-note, .home-for-you-status {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: .82rem;
+  line-height: 1.45;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.home-for-you-note { margin-top: .25rem; }
+.home-for-you-status:not(:empty) { margin-top: .25rem; }
+.home-for-you-action .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.home-for-you-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(.9rem, 3vw, 1.5rem);
+}
+.home-for-you-action .home-tool-copy { margin-bottom: .5rem; }
+.home-for-you-feedback { margin-top: .4rem; }
+.home-for-you-sleeve {
+  display: grid;
+  place-content: center;
+  width: calc(100% - 1.4rem);
+  aspect-ratio: 1;
+  border-radius: .35rem;
+  background: repeating-linear-gradient(125deg, transparent 0 10px, #e8d1ae25 10px 11px),
+              linear-gradient(145deg, #496055, #172724 72%);
+  box-shadow: 0 .25rem .65rem #111b1940;
+  text-align: center;
+  transform: rotate(5deg);
+}
+.home-for-you-sleeve-label {
+  margin: 0;
+  color: #f4e3c5 !important;
+  font-size: .6rem;
+  font-weight: 750;
+  letter-spacing: .08em;
+}
+.home-for-you-sleeve-number {
+  margin: 0;
+  color: #f4e3c5 !important;
+  font: 500 clamp(2rem, 7vw, 3rem)/.95 "New York", Georgia, serif;
+  text-shadow: 1px 2px #896d4e;
 }

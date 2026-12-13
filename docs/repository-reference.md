@@ -51,6 +51,7 @@ The [CLI source](../musicmind_cli/cli.py) defines the supported top-level comman
 
 | Task | Start here | Useful checks |
 | --- | --- | --- |
+| Redesign the For You refresh experience | [Homepage refresh handoff](for-you-ux-redesign.md) | [Shared UX guidelines](ux-guidelines.md) |
 | Change or debug the daily “For You” mix | [Selection and publication](../musicmind/application/for_you.py) | [Daily playlist tests](../tests/test_for_you.py) |
 | Diagnose Plex or Last.fm history | [Plex history](../musicmind/plex/history.py), [Last.fm sync](../musicmind/lastfm/sync.py) and [dispatcher](../musicmind/application/jobs.py) | [Listening history tests](../tests/test_listening_history.py) and [Last.fm scheduler tests](../tests/test_lastfm_scheduler.py) |
 | Change playlist search or ordering | [Search and ranking](../musicmind/application/playlist.py) and [UI state](../musicmind_ui/state.py) | [Playlist ordering tests](../tests/test_playlist_order.py) |

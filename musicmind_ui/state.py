@@ -129,6 +129,7 @@ class UIState(rx.State, mixin=True):
     home_stats: dict[str, int] = {"tracks": 0, "artists": 0, "plays": 0, "playlists": 0}
     home_stats_display: dict[str, str] = {"tracks": "0", "artists": "0", "plays": "0", "playlists": "0"}
     plex_machine_id: str = ""
+    for_you_last_refreshed: str = ""
     genres: list[dict] = []
     countries: list[dict] = []
     filters: dict[str, str] = {"limit": "30", "max_per_artist": "1", "order": "BPM flow"}
@@ -291,9 +292,19 @@ class UIState(rx.State, mixin=True):
     def country_names(self) -> list[str]:
         return [item.get("country", "") for item in self.countries]
 
+    PLAYLIST_PREVIEW_LIMIT: ClassVar[int] = 12
+
     @rx.var
     def visible_playlists(self) -> list[dict]:
-        return self.playlists if self.show_all_playlists else self.playlists[:6]
+        return self.playlists if self.show_all_playlists else self.playlists[:self.PLAYLIST_PREVIEW_LIMIT]
+
+    @rx.var
+    def has_more_playlists(self) -> bool:
+        return len(self.playlists) > self.PLAYLIST_PREVIEW_LIMIT
+
+    @rx.var
+    def for_you_playlist_url(self) -> str:
+        return next((item["url"] for item in self.playlists if item["title"] == "For You"), "")
 
     def toggle_all_playlists(self):
         self.show_all_playlists = not self.show_all_playlists
@@ -311,6 +322,7 @@ class UIState(rx.State, mixin=True):
 
     async def home_load(self):
         self.genre_families_open = False
+        self.filters_open = False
         self.show_all_playlists = False
         try:
             genres, countries, playlists, home_stats = await asyncio.gather(
@@ -339,6 +351,8 @@ class UIState(rx.State, mixin=True):
                 await asyncio.sleep(0.025)
         except Exception as exc:
             self.message = _error_message(exc)
+        await self.jobs_load()
+        yield self.__class__.poll_jobs
 
     async def preview(self):
         self.busy = True
@@ -592,6 +606,7 @@ class UIState(rx.State, mixin=True):
                 self.resync_preview_requested = False
         self.running_jobs = [name for name, result in results.items() if result["running"]]
         try:
+            self.for_you_last_refreshed = await _call(self.application.for_you_last_refreshed)
             self.synapse = await _call(self.application.synapse_status)
         except Exception as exc:
             self.message = str(exc)

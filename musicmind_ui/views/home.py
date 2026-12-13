@@ -49,6 +49,60 @@ def home_stat(UI, label: str, key: str, detail: str, accent: str):
                   class_name=f"home-stat {accent}")
 
 
+def for_you_refresh(UI):
+    pending = UI.pending_jobs.contains("for_you_refresh")
+    blocked = (pending | UI.running_jobs.contains("for_you_refresh")
+               | UI.running_jobs.contains("for_you")
+               | UI.running_jobs.contains("plex_history")
+               | UI.running_jobs.contains("fullsync"))
+    status = UI.job_states.get("for_you_refresh", "")
+    error = UI.job_errors.get("for_you_refresh", "")
+    feedback = rx.cond(
+        error != "", error,
+        rx.match(status,
+                 ("", ""),
+                 ("No recorded result / interrupted", ""),
+                 ("Failed", ""),
+                 status),
+    )
+    return rx.box(
+        rx.box(
+            rx.heading("For You", size="4"),
+            rx.text("Every day, MusicMind automatically creates a fresh mix of 30 songs "
+                    "inspired by what you listen to and what’s happening today.",
+                    class_name="home-tool-copy"),
+            rx.cond(UI.for_you_playlist_url != "",
+                    rx.link("Open in Plex ↗", href=UI.for_you_playlist_url, is_external=True,
+                            class_name="home-for-you-open")),
+            rx.cond(UI.for_you_last_refreshed != "",
+                    rx.text("Last refreshed ", UI.for_you_last_refreshed,
+                            class_name="home-for-you-note")),
+            rx.box(
+                rx.text("Refresh replaces your daily mix in Plex.", id="for-you-refresh-note",
+                        class_name=rx.cond(feedback == "", "home-for-you-note", "sr-only")),
+                rx.text(feedback, class_name="home-for-you-status", role="status"),
+                class_name="home-for-you-feedback",
+            ),
+        ),
+        rx.box(
+            rx.box(
+                rx.text("TODAY’S MIX", class_name="home-for-you-sleeve-label"),
+                rx.text("30", class_name="home-for-you-sleeve-number"),
+                class_name="home-for-you-sleeve", aria_hidden="true",
+            ),
+            rx.button(
+                rx.cond(UI.running_jobs.contains("for_you_refresh"), "Refreshing…", "Refresh mix"),
+                variant="outline", size="1", class_name="home-for-you-refresh",
+                aria_describedby="for-you-refresh-note",
+                on_click=UI.start_job("for_you_refresh"),
+                disabled=blocked, loading=pending,
+            ),
+            class_name="home-for-you-controls",
+        ),
+        class_name="home-tool home-for-you-action",
+    )
+
+
 def home(UI):
     return shell(UI, "", "",
         rx.box(
@@ -151,11 +205,12 @@ def home(UI):
                                         rx.button("Find tracks", on_click=UI.find_on_this_day),
                                         class_name="home-tool-form"),
                               class_name="home-tool"),
+                       for_you_refresh(UI),
                        class_name="home-tools"),
                    class_name="home-ways"),
             rx.box(rx.hstack(rx.box(rx.text("ALREADY IN PLEX", class_name="section-kicker"),
                                    rx.heading("Your playlists", class_name="home-lower-title")),
-                             rx.cond(UI.playlists.length() > 6,
+                             rx.cond(UI.has_more_playlists,
                                      rx.button(rx.cond(UI.show_all_playlists, "Show fewer", "Show all"),
                                                on_click=UI.toggle_all_playlists, variant="ghost",
                                                class_name="home-playlist-toggle"),
