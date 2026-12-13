@@ -69,19 +69,17 @@ def test_reflex_upload_handler(database, valid):
     import asyncio
     import io
     from types import SimpleNamespace
+    from unittest.mock import Mock
     import reflex as rx
-    from musicmind_ui.state import UI
+    from musicmind_ui.state import build
 
-    class UploadState:
-        application = SimpleNamespace(import_itunes=lambda data: import_library(data, database))
-        itunes_importing = False
-        itunes_result = ""
-
-    state = UploadState()
+    app = SimpleNamespace(import_itunes=lambda data: import_library(data, database))
+    ui = build(app, Mock(), Mock())
+    state = ui(_reflex_internal_init=True)
     upload = rx.UploadFile(path=Path('library.xml'), file=io.BytesIO(export() if valid else b'invalid'))
 
     async def run():
-        async for _ in UI.import_itunes.fn(state, [upload]):
+        async for _ in state.import_itunes([upload]):
             pass
 
     asyncio.run(run())

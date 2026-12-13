@@ -69,7 +69,7 @@ ALIASES = {
     "synapse_count": "synapse", "synapse_estimate": "synapse",
     **{name: target for name, (target, _) in TEST_COMMANDS.items()},
 }
-NAMES = {*COMMANDS, *GROUP_COMMANDS, *ALIASES, "fullsync", "resync", "for_you"}
+NAMES = {*COMMANDS, *GROUP_COMMANDS, *ALIASES, "fullsync", "resync", "for_you", "for_you_refresh"}
 
 
 def group_tasks(name, settings):
@@ -82,8 +82,8 @@ def conflict_keys(name):
         return {name, *GROUP_COMMANDS[name]}
     if name == "fullsync":
         return {name, "plex_history", *(task for _, task, _ in STAGES.values())}
-    if name == "for_you":
-        return {name, "plex_history"}
+    if name in {"for_you", "for_you_refresh"}:
+        return {"for_you", "plex_history"}
     return {ALIASES.get(name, name)}
 
 

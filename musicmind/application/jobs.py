@@ -96,8 +96,15 @@ class Jobs:
                           status="unavailable" if unavailable else state, reason=run["reason"])
             if run["progress"]:
                 result.update(json.loads(run["progress"]))
-            if include_log:
-                result["log"] = "".join(event["text"] for event in self.logs(run["id"]))
+            if include_log and run["job_uid"]:
+                try:
+                    output = self.cluster.pod_log(run["id"], run["job_uid"], run["pod_uid"])
+                    if output is None and state not in ACTIVE:
+                        result["log"] = "The worker pod is no longer available."
+                    elif output is not None:
+                        result["log"] = output
+                except KubernetesError:
+                    result["log"] = "Worker logs are temporarily unavailable."
         return result
 
     def status(self, name, *, execution_id=None):
@@ -120,9 +127,6 @@ class Jobs:
             except KubernetesError:
                 result[name] = self._render(name, run, False, unavailable=True)
         return result
-
-    def logs(self, run_id, *, after=None):
-        return self.store.logs(run_id, self.clock(), after=after)
 
     def stop(self, name, *, execution_id=None):
         run = self.store.get(execution_id) if execution_id else self.store.latest(name)

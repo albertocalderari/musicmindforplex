@@ -12,6 +12,7 @@ from musicmind.models.settings import (
     SettingsError,
     SettingsValidationError,
 )
+from musicmind_ui.state import UIState
 
 
 PUBLIC_FIELDS = (
@@ -40,8 +41,9 @@ def _patch(draft, toggles, paths):
     return {**values, "PATH_MAP": mappings}
 
 
-class SettingsState(rx.State):
+class SettingsState(rx.State, mixin=True):
     settings_service: ClassVar[SettingsService]
+    ui_state: ClassVar[type[UIState]]
 
     draft: dict[str, str] = {name: "" for name in PUBLIC_FIELDS}
     toggles: dict[str, bool] = {name: False for name in TOGGLE_FIELDS}
@@ -69,6 +71,13 @@ class SettingsState(rx.State):
         self.ready = True
         self.conflict = False
 
+    async def _read_saved_settings(self):
+        view = await asyncio.to_thread(self.settings_service.view)
+        ui = await self.get_state(self.ui_state)
+        self._apply_view(view)
+        ui.lastfm_available = view.configured["LASTFM_KEY"]
+        ui.lastfm_sync_available = view.lastfm_sync
+
     async def load(self):
         self.loading = True
         self.ready = False
@@ -76,8 +85,7 @@ class SettingsState(rx.State):
         self.message = ""
         yield
         try:
-            view = await asyncio.to_thread(type(self).settings_service.view)
-            self._apply_view(view)
+            await self._read_saved_settings()
         except SettingsError as exc:
             self.message = str(exc)
         except Exception:
@@ -129,14 +137,7 @@ class SettingsState(rx.State):
                 path["prefix"] = form_data.get(f"path-prefix-{index}", path["prefix"])
                 path["destination"] = form_data.get(f"path-destination-{index}", path["destination"])
             values = _patch(self.draft, self.toggles, self.paths)
-            view = await asyncio.to_thread(type(self).settings_service.update, self.revision, values, keys)
-            self._apply_view(view)
-            self.message = "Settings saved. New requests and jobs use these values."
-            from musicmind_ui.state import UI
-
-            ui = await self.get_state(UI)
-            ui.lastfm_available = view.configured["LASTFM_KEY"]
-            ui.lastfm_sync_available = view.lastfm_sync
+            await asyncio.to_thread(self.settings_service.update, self.revision, values, keys)
         except SettingsValidationError as exc:
             self.errors = exc.errors
             self.message = str(exc)
@@ -149,6 +150,14 @@ class SettingsState(rx.State):
             self.message = str(exc)
         except Exception:
             self.message = "Settings could not be saved. Try again."
+        else:
+            self.ready = False
+            try:
+                await self._read_saved_settings()
+            except Exception:
+                self.message = "Settings saved. Reload to read the saved values."
+            else:
+                self.message = "Settings saved. New requests and jobs use these values."
         finally:
             self.saving = False
         if self.errors:
@@ -157,6 +166,10 @@ class SettingsState(rx.State):
             """)
 
 
-def build(settings: SettingsService) -> type[SettingsState]:
-    SettingsState.settings_service = settings
-    return SettingsState
+def build(settings: SettingsService, ui_state: type[UIState]) -> type[SettingsState]:
+    class BoundSettings(SettingsState, rx.State):
+        pass
+
+    BoundSettings.settings_service = settings
+    BoundSettings.ui_state = ui_state
+    return BoundSettings

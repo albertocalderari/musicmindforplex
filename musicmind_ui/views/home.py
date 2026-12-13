@@ -1,7 +1,6 @@
 """Home page and playlist discovery components."""
 
 import reflex as rx
-from musicmind_ui.state import UI
 from .components import (
     BUCKETS,
     filter_input,
@@ -43,15 +42,15 @@ def home_visual_gallery():
     )
 
 
-def home_stat(label: str, key: str, detail: str, accent: str):
+def home_stat(UI, label: str, key: str, detail: str, accent: str):
     return rx.box(rx.text(label, class_name="home-stat-label"),
                   rx.text(UI.home_stats_display.get(key, "0"), class_name="home-stat-value"),
                   rx.text(detail, class_name="home-stat-detail"),
                   class_name=f"home-stat {accent}")
 
 
-def home():
-    return shell("", "",
+def home(UI):
+    return shell(UI, "", "",
         rx.box(
             home_visual_gallery(),
             panel("What are you in the mood for?",
@@ -85,11 +84,11 @@ def home():
                                                                                        "filter-tab is-active", "filter-tab"))
                                         for section in ("Sound", "Context", "Limits")], class_name="filter-tabs"),
                             rx.cond(UI.filter_section == "Sound",
-                                rx.box(rx.box(filter_select("Genre", "genre", UI.genre_names),
-                                              filter_input("Minimum BPM", "bpm_min"),
-                                              filter_input("Maximum BPM", "bpm_max"),
-                                              filter_select("Danceability", "danceability", ["low", "medium", "high"]),
-                                              filter_input("Vocal tolerance", "vocal_tolerance", "0.55"),
+                                rx.box(rx.box(filter_select(UI, "Genre", "genre", UI.genre_names),
+                                              filter_input(UI, "Minimum BPM", "bpm_min"),
+                                              filter_input(UI, "Maximum BPM", "bpm_max"),
+                                              filter_select(UI, "Danceability", "danceability", ["low", "medium", "high"]),
+                                              filter_input(UI, "Vocal tolerance", "vocal_tolerance", "0.55"),
                                               class_name="filter-grid"),
                                        rx.checkbox("Instrumental only", checked=UI.instrumental,
                                                    on_change=UI.set_instrumental),
@@ -109,18 +108,18 @@ def home():
                                                rx.box()),
                                        class_name="filter-section"), rx.box()),
                             rx.cond(UI.filter_section == "Context",
-                                rx.box(rx.box(filter_input("From year", "min_year"),
-                                              filter_input("To year", "max_year"),
-                                              filter_select("Country", "country", UI.country_names),
-                                              filter_select("Gender", "gender", ["female", "male", "mixed"]),
-                                              filter_select("Era", "era", ["50s", "60s", "70s", "80s", "90s", "00s", "10s", "20s"]),
+                                rx.box(rx.box(filter_input(UI, "From year", "min_year"),
+                                              filter_input(UI, "To year", "max_year"),
+                                              filter_select(UI, "Country", "country", UI.country_names),
+                                              filter_select(UI, "Gender", "gender", ["female", "male", "mixed"]),
+                                              filter_select(UI, "Era", "era", ["50s", "60s", "70s", "80s", "90s", "00s", "10s", "20s"]),
                                               class_name="filter-grid"), class_name="filter-section"), rx.box()),
                             rx.cond(UI.filter_section == "Limits",
-                                rx.box(rx.box(filter_input("Tracks", "limit"),
-                                              filter_input("Tracks per artist", "max_per_artist"),
-                                              filter_input("Minimum plays", "min_plays"),
-                                              filter_input("Maximum plays", "max_plays"),
-                                              filter_select("Minimum rating", "min_rating", ["2", "4", "6", "8", "10"]),
+                                rx.box(rx.box(filter_input(UI, "Tracks", "limit"),
+                                              filter_input(UI, "Tracks per artist", "max_per_artist"),
+                                              filter_input(UI, "Minimum plays", "min_plays"),
+                                              filter_input(UI, "Maximum plays", "max_plays"),
+                                              filter_select(UI, "Minimum rating", "min_rating", ["2", "4", "6", "8", "10"]),
                                               class_name="filter-grid"),
                                        rx.checkbox("Unplayed only", checked=UI.unplayed,
                                                    on_change=UI.set_unplayed),
@@ -196,10 +195,10 @@ def home():
                               class_name="home-stats-copy"),
                       rx.link("Explore the collection →", href="/stats", class_name="home-stats-link"),
                       class_name="home-stats-intro"),
-               rx.box(home_stat("Tracks", "tracks", "ready to rediscover", "stat-mint"),
-                      home_stat("Artists", "artists", "distinct voices", "stat-peach"),
-                      home_stat("Listens", "plays", "moments remembered", "stat-gold"),
-                      home_stat("Playlists", "playlists", "stories in order", "stat-blue"),
+               rx.box(home_stat(UI, "Tracks", "tracks", "ready to rediscover", "stat-mint"),
+                      home_stat(UI, "Artists", "artists", "distinct voices", "stat-peach"),
+                      home_stat(UI, "Listens", "plays", "moments remembered", "stat-gold"),
+                      home_stat(UI, "Playlists", "playlists", "stories in order", "stat-blue"),
                       class_name="home-stats-grid"),
                class_name="home-stats-band"), show_intro=False)
 

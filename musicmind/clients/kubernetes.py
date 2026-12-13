@@ -26,18 +26,19 @@ class KubernetesJobs:
         self.release = release
         self.token_path = token_path
         self.url = f"{host}/apis/batch/v1/namespaces/{namespace}/jobs"
+        self.pods_url = f"{host}/api/v1/namespaces/{namespace}/pods"
 
-    def _request(self, method, name="", body=None):
+    def _request(self, method, name="", body=None, *, url=None, params=None, plain_text=False):
         try:
             token = (self.token_path / "token").read_text().strip()
             response = requests.request(
-                method, f"{self.url}/{name}" if name else self.url, json=body,
+                method, url or (f"{self.url}/{name}" if name else self.url), json=body, params=params,
                 headers={"Authorization": f"Bearer {token}"}, timeout=10,
                 verify=str(self.token_path / "ca.crt"),
             )
             if not response.ok:
-                raise KubernetesError(f"Kubernetes Job request failed ({response.status_code})", response.status_code)
-            return response.json()
+                raise KubernetesError(f"Kubernetes request failed ({response.status_code})", response.status_code)
+            return response.content.decode("utf-8", errors="replace") if plain_text else response.json()
         except (OSError, requests.RequestException, ValueError) as error:
             raise KubernetesError("Kubernetes Job service unavailable") from error
 
@@ -48,6 +49,29 @@ class KubernetesJobs:
             if error.status == 404:
                 return None
             raise
+
+    def pod_log(self, run_id, job_uid, pod_uid):
+        pods = self._request("GET", url=self.pods_url, params={
+            "labelSelector": f"app.kubernetes.io/instance={self.release},musicmind.io/execution={run_id}",
+        })
+        for pod in pods["items"]:
+            meta = pod["metadata"]
+            if pod_uid and meta["uid"] != pod_uid:
+                continue
+            if not any(owner.get("controller") and owner["kind"] == "Job" and owner["uid"] == job_uid
+                       for owner in meta.get("ownerReferences", ())):
+                continue
+            try:
+                return self._request("GET", url=f"{self.pods_url}/{meta['name']}/log",
+                                     params={"container": "worker", "tailLines": 500,
+                                             "limitBytes": 131072}, plain_text=True)
+            except KubernetesError as error:
+                if error.status == 404:
+                    return None
+                if error.status == 400 and pod.get("status", {}).get("phase") == "Pending":
+                    return ""
+                raise
+        return None
 
     def create(self, name, run_id, long_running):
         pod_spec = dict(self.template)
@@ -92,6 +116,9 @@ class KubernetesJobs:
 
 class UnavailableJobs:
     release = None
+
+    def pod_log(self, run_id, job_uid, pod_uid):
+        raise KubernetesError("Kubernetes jobs are unavailable in this installation")
 
     def get(self, name):
         raise KubernetesError("Kubernetes jobs are unavailable in this installation")

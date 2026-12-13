@@ -1,7 +1,6 @@
 """The Collection: source-labelled statistics with accessible data alternatives."""
 import reflex as rx
 from reflex_components_core.base.error_boundary import ErrorBoundary
-from musicmind_ui.state import UI
 from .components import shell
 
 
@@ -53,7 +52,7 @@ def heading(title: str, caption, control=None):
                   control if control is not None else rx.fragment(), class_name="collection-panel-heading")
 
 
-def ranked_list(kind: str, title: str, caption):
+def ranked_list(UI, kind: str, title: str, caption):
     value = {"artist": UI.artist_limit, "genre": UI.genre_limit, "country": UI.country_limit}[kind]
     label = {"artist": "Artist", "genre": "Genre", "country": "Country"}[kind] + " results"
     rows = UI.stats_visible[kind]
@@ -84,7 +83,7 @@ def ranked_list(kind: str, title: str, caption):
         class_name="collection-chart collection-ranked")
 
 
-def overview():
+def overview(UI):
     def metric(label, key):
         return rx.box(rx.text(label, class_name="metric-label"),
                       rx.text(UI.stats_display[key], class_name="metric-value"), class_name="metric-card")
@@ -98,7 +97,7 @@ def overview():
         class_name="collection-section")
 
 
-def listening():
+def listening(UI):
     return rx.el.section(
         rx.text("LISTENING · LAST.FM, PLEX & ITUNES", class_name="section-kicker"),
         rx.box(heading("Your listening over time", "Known dated plays: " + UI.listening_total),
@@ -126,7 +125,7 @@ def listening():
             class_name="collection-chart collection-listening"), class_name="collection-section")
 
 
-def decades():
+def decades(UI):
     return rx.el.section(
         heading("Across the decades", "Current library artists by enriched era; unknown eras excluded"),
         rx.cond(UI.by_era.length() > 0,
@@ -143,8 +142,8 @@ def decades():
             empty("No era metadata available yet.")), class_name="collection-chart")
 
 
-def stats_page():
-    return shell("The Collection", "Your music, in perspective.",
+def stats_page(UI):
+    return shell(UI, "The Collection", "Your music, in perspective.",
         rx.el.main(
             rx.el.header(
                 rx.box(rx.text("THE COLLECTION", class_name="section-kicker"),
@@ -159,16 +158,16 @@ def stats_page():
                     rx.button("Retry", on_click=UI.stats_load, disabled=UI.stats_loading))),
                 role="status", aria_live="polite", class_name="collection-status"),
             rx.cond(UI.stats_loaded,
-                rx.fragment(overview(), listening(),
+                rx.fragment(overview(UI), listening(UI),
                     rx.el.section(
                         rx.text("IN YOUR LIBRARY", class_name="section-kicker"),
                         rx.box(
-                            ranked_list("artist", "Most played artists", "Library track play counts · Plex and imported history"),
-                            ranked_list("genre", "Genres", rx.cond(UI.genre_source == "plex",
+                            ranked_list(UI, "artist", "Most played artists", "Library track play counts · Plex and imported history"),
+                            ranked_list(UI, "genre", "Genres", rx.cond(UI.genre_source == "plex",
                                 "Tracks by Plex genre field; stored combinations are kept together",
                                 "Enriched track-tag assignments; tags may overlap")),
-                            ranked_list("country", "Artist origins", "Current library artists by enriched country; unknowns excluded"),
-                            decades(), class_name="collection-charts"), class_name="collection-section"),
+                            ranked_list(UI, "country", "Artist origins", "Current library artists by enriched country; unknowns excluded"),
+                            decades(UI), class_name="collection-charts"), class_name="collection-section"),
                     disclosure("Artist metadata", rx.text("Gender categories from enrichment for current library artists. Missing values are unclassified.",
                                class_name="collection-note"),
                                rx.cond(UI.gender_rows.length() > 0,

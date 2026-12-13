@@ -132,7 +132,7 @@ diff --git a/musicmind/helm/templates/jobs.yaml b/musicmind/helm/templates/jobs.
 new file mode 100644
 --- /dev/null
 +++ b/musicmind/helm/templates/jobs.yaml
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,108 @@
 +{{- if .Values.jobs.enabled }}
 +{{- $name := include "musicmind.fullname" . }}
 +{{- $claim := default (printf "%s-data" $name) .Values.persistence.claimName }}
@@ -170,6 +170,14 @@ new file mode 100644
 +  - apiGroups: ["batch"]
 +    resources: ["jobs"]
 +    verbs: ["get", "create", "delete"]
++  {{- if eq $role "backend" }}
++  - apiGroups: [""]
++    resources: ["pods"]
++    verbs: ["list"]
++  - apiGroups: [""]
++    resources: ["pods/log"]
++    verbs: ["get"]
++  {{- end }}
 +---
 +apiVersion: rbac.authorization.k8s.io/v1
 +kind: RoleBinding

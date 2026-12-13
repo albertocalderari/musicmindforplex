@@ -2,11 +2,10 @@
 
 import reflex as rx
 
-from musicmind_ui.settings_state import SettingsState as State
 from .components import shell
 
 
-def _error(field):
+def _error(State, field):
     return rx.cond(
         State.errors.contains(field),
         rx.text(State.errors.get(field, ""), id=f"error-{field}", class_name="settings-error"),
@@ -14,7 +13,7 @@ def _error(field):
     )
 
 
-def _text(field, label, *, help_text="", placeholder="", type="text"):
+def _text(State, field, label, *, help_text="", placeholder="", type="text"):
     field_id = f"setting-{field}"
     return rx.box(
         rx.el.label(label, html_for=field_id, class_name="field-label"),
@@ -26,11 +25,11 @@ def _text(field, label, *, help_text="", placeholder="", type="text"):
             class_name="settings-input",
         ),
         rx.text(help_text, id=f"help-{field}", class_name="settings-help") if help_text else rx.fragment(),
-        _error(field),
+        _error(State, field),
     )
 
 
-def _secret(field, label):
+def _secret(State, field, label):
     field_id = f"setting-{field}"
     return rx.box(
         rx.el.label(label, html_for=field_id, class_name="field-label"),
@@ -63,22 +62,22 @@ def _secret(field, label):
             ),
             id=f"help-{field}", class_name="settings-help",
         ),
-        _error(field),
+        _error(State, field),
     )
 
 
-def _toggle(field, label):
+def _toggle(State, field, label):
     field_id = f"setting-{field}"
     return rx.hstack(
         rx.switch(id=field_id, name=field, checked=State.toggles[field],
                   on_change=lambda value: State.edit_toggle(field, value)),
         rx.el.label(label, html_for=field_id),
-        _error(field),
+        _error(State, field),
         class_name="settings-switch",
     )
 
 
-def _path_row(path, index):
+def _path_row(State, path, index):
     prefix_id = rx.Var.create("path-prefix-") + index.to_string()
     destination_id = rx.Var.create("path-destination-") + index.to_string()
     return rx.hstack(
@@ -111,42 +110,42 @@ def _section(title, description, *children):
     )
 
 
-def _form():
+def _form(State):
     return rx.form(
         _section(
             "Plex", "Use the Plex address that MusicMind and its jobs can reach.",
-            _text("PLEX_URL", "Server URL", placeholder="http://plex.local:32400"),
-            _text("MUSIC_LIB", "Music library name"),
-            _secret("PLEX_TOKEN", "Plex token"),
+            _text(State, "PLEX_URL", "Server URL", placeholder="http://plex.local:32400"),
+            _text(State, "MUSIC_LIB", "Music library name"),
+            _secret(State, "PLEX_TOKEN", "Plex token"),
         ),
         _section(
             "OpenAI", "The API key supports playlist generation and enrichment.",
-            _secret("OPENAI_KEY", "OpenAI API key"),
+            _secret(State, "OPENAI_KEY", "OpenAI API key"),
         ),
         _section(
             "Last.fm", "Automatic sync runs hourly when a key and username are configured.",
-            _text("LASTFM_USER", "Last.fm username"), _secret("LASTFM_KEY", "Last.fm API key"),
-            _toggle("LASTFM_HOURLY_ENABLED", "Sync automatically"),
+            _text(State, "LASTFM_USER", "Last.fm username"), _secret(State, "LASTFM_KEY", "Last.fm API key"),
+            _toggle(State, "LASTFM_HOURLY_ENABLED", "Sync automatically"),
         ),
         _section(
             "For You", "Generate the daily playlist at midnight in the chosen timezone.",
-            _toggle("FOR_YOU_ENABLED", "Generate For You automatically"),
-            _text("FOR_YOU_TIMEZONE", "Timezone", placeholder="Europe/London"),
-            _text("FOR_YOU_ACCOUNT_ID", "Plex account ID", help_text="The same account is used for Plex listening history."),
-            _text("FOR_YOU_MODEL", "OpenAI model"),
+            _toggle(State, "FOR_YOU_ENABLED", "Generate For You automatically"),
+            _text(State, "FOR_YOU_TIMEZONE", "Timezone", placeholder="Europe/London"),
+            _text(State, "FOR_YOU_ACCOUNT_ID", "Plex account ID", help_text="The same account is used for Plex listening history."),
+            _text(State, "FOR_YOU_MODEL", "OpenAI model"),
         ),
         _section(
             "Audio analysis", "When several mappings match a Plex path, MusicMind uses the longest prefix.",
             rx.box(
-                rx.foreach(State.paths, _path_row),
+                rx.foreach(State.paths, lambda path, index: _path_row(State, path, index)),
                 rx.button("Add path mapping", type="button", variant="outline", on_click=State.add_path,
                           disabled=State.paths.length() >= 100, class_name="settings-secondary"),
-                _error("PATH_MAP"),
+                _error(State, "PATH_MAP"),
                 tab_index=-1, role="group", aria_label="Plex path mappings",
                 aria_invalid=State.errors.contains("PATH_MAP"), aria_describedby="error-PATH_MAP",
                 class_name="settings-mappings",
             ),
-            _secret("ACOUSTID_KEY", "AcoustID API key"),
+            _secret(State, "ACOUSTID_KEY", "AcoustID API key"),
             rx.text("AcoustID can match audio fingerprints to recordings.", class_name="settings-help"),
         ),
         rx.box(
@@ -169,8 +168,8 @@ def _form():
     )
 
 
-def settings_page():
-    return shell(
+def settings_page(State, UI):
+    return shell(UI,
         "Settings", "",
         rx.el.main(
             rx.heading("Settings", as_="h1", class_name="admin-page-title"),
@@ -178,7 +177,7 @@ def settings_page():
             rx.cond(
                 State.loading, rx.text("Loading settings…", role="status"),
                 rx.cond(
-                    State.ready, _form(),
+                    State.ready, _form(State),
                     rx.box(
                         rx.text(State.message, role="status"),
                         rx.button("Retry", on_click=State.load, variant="outline", class_name="settings-secondary"),

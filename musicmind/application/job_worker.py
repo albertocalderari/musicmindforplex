@@ -1,4 +1,4 @@
-"""Execute one claimed job and send sanitized output directly to the database."""
+"""Execute one claimed job and emit sanitized output to the worker pod."""
 
 import contextlib
 import json
@@ -7,7 +7,7 @@ import re
 import signal
 import sys
 import threading
-from queue import Empty, Full, Queue
+from time import monotonic
 
 from musicmind.application.job_catalog import GROUP_COMMANDS, STAGES, group_tasks, schedule_windows
 
@@ -20,36 +20,9 @@ class Canceled(BaseException):
 
 
 class LogCapture:
-    def __init__(self, store, run_id, clock, secrets):
-        self.store = store
-        self.run_id = run_id
-        self.clock = clock
+    def __init__(self, secrets):
         self.secrets = tuple(sorted(filter(None, secrets), key=len, reverse=True))
-        self.queue = Queue(maxsize=4096)
-        self.error = None
-        self.stage = None
-        self.thread = threading.Thread(target=self._persist, name="job-log-writer", daemon=True)
-
-    def _persist(self):
-        while True:
-            item = self.queue.get()
-            done = item is None
-            batch = [] if done else [item]
-            while not done and len(batch) < 100:
-                try:
-                    item = self.queue.get_nowait()
-                except Empty:
-                    break
-                done = item is None
-                if not done:
-                    batch.append(item)
-            try:
-                if batch:
-                    self.store.append(self.run_id, batch, self.clock())
-            except Exception as error:
-                self.error = error
-            if done:
-                return
+        self.streams = {"stdout": sys.stdout, "stderr": sys.stderr}
 
     def line(self, channel, text):
         for secret in self.secrets:
@@ -59,15 +32,9 @@ class LogCapture:
                       "Authorization: [redacted]", text)
         text = re.sub(r"(?i)\b(authorization|x-plex-token|api[_-]?key)([=:]\s*)(\S+)",
                       r"\1\2[redacted]", text)
-        try:
-            self.queue.put_nowait((self.clock(), channel, self.stage, text))
-        except Full as error:
-            raise RuntimeError("Job log writer could not keep up") from error
-
-    def set_stage(self, stage):
-        sys.stdout.flush()
-        sys.stderr.flush()
-        self.stage = stage
+        stream = self.streams[channel]
+        stream.write(text)
+        stream.flush()
 
     @contextlib.contextmanager
     def capture(self):
@@ -76,7 +43,6 @@ class LogCapture:
         handler = logging.StreamHandler(stderr)
         logger = logging.getLogger()
         previous_level, previous_handlers = logger.level, logger.handlers
-        self.thread.start()
         logger.setLevel(logging.INFO)
         logger.handlers = [handler]
         try:
@@ -85,14 +51,8 @@ class LogCapture:
         finally:
             logger.handlers = previous_handlers
             logger.setLevel(previous_level)
-            try:
-                stdout.flush()
-                stderr.flush()
-            finally:
-                self.queue.put(None)
-                self.thread.join()
-            if self.error:
-                raise RuntimeError("Job logs could not be stored") from self.error
+            stdout.flush()
+            stderr.flush()
 
 
 class Stream:
@@ -123,20 +83,39 @@ class Stream:
 
 
 def _step(tasks, name, args, *, scheduled=False, started=None):
+    _log.info("Starting %s", name)
     try:
-        return tasks.run(name, args, scheduled=scheduled, started=started)
+        code = tasks.run(name, args, scheduled=scheduled, started=started)
     except (Exception, SystemExit) as error:
         _log.error(f"{name} failed ({type(error).__name__}).")
-        return 1
+        code = 1
+    _log.info("%s finished (exit %s)", name, code)
+    return code
 
 
-def _group(tasks, name, capture):
+@contextlib.contextmanager
+def _report_activity(name):
+    stopped = threading.Event()
+    started = monotonic()
+
+    def report():
+        while not stopped.wait(15):
+            _log.info("%s still running (%d seconds elapsed)", name, monotonic() - started)
+
+    _log.info("Worker started %s", name)
+    heartbeat = threading.Thread(target=report, name="job-heartbeat", daemon=True)
+    heartbeat.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        heartbeat.join()
+
+
+def _group(tasks, name):
     errors = []
     for task in group_tasks(name, tasks.settings):
-        capture.set_stage(task)
-        _log.info(f"Starting {task}")
         code = _step(tasks, task, [])
-        _log.info(f"{task} finished (exit {code})")
         if code:
             errors.append(task)
     if errors:
@@ -144,11 +123,10 @@ def _group(tasks, name, capture):
     return int(bool(errors))
 
 
-def _full_sync(tasks, store, run_id, capture):
+def _full_sync(tasks, store, run_id):
     outcomes = {}
     total = len(STAGES)
     for stage, (label, task, prerequisites) in STAGES.items():
-        capture.set_stage(stage)
         step = sum(state == "succeeded" for state in outcomes.values())
         store.progress(run_id, {"phase": label, "progress": round(step / total * 94),
                                 "step": step, "stages": outcomes})
@@ -183,20 +161,21 @@ def run(store, run_id, pod_uid, settings_service, task_builder, clock):
                 store.finish(run_id, "stopped", clock(), 143, "Scheduled window is no longer eligible",
                              expected=("running",))
                 return 143
-        capture = LogCapture(store, run_id, clock, (
+        capture = LogCapture((
             settings.PLEX_TOKEN, settings.OPENAI_KEY, settings.LASTFM_KEY, settings.ACOUSTID_KEY,
         ))
-        tasks = task_builder(settings)
-        with capture.capture():
+        with capture.capture(), _report_activity(name):
+            tasks = task_builder(settings)
             try:
                 if name == "fullsync":
-                    code = _full_sync(tasks, store, run_id, capture)
+                    code = _full_sync(tasks, store, run_id)
                 elif name in GROUP_COMMANDS:
-                    code = _group(tasks, name, capture)
+                    code = _group(tasks, name)
                 else:
                     code = _step(tasks, name, args, scheduled=scheduled, started=started)
             finally:
                 tasks.close()
+            _log.info("Worker finished %s (exit %s)", name, code)
         store.finish(run_id, "failed" if code else "succeeded", clock(), code, expected=("running",))
         return code
     except Canceled:

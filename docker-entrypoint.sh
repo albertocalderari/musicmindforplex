@@ -8,7 +8,12 @@ mkdir -p "$(dirname "${MUSICMIND_DB_PATH:-$MUSICMIND_DEFAULT_DB_PATH}")" "$MODEL
 
 # Import the previous container configuration once before the web server starts.
 # Worker pods and maintenance commands read settings without seeding anything.
-if [ "$1" = "python3" ] && [ "$2" = "-m" ] && [ "$3" = "musicmind_cli" ] && [ "$4" = "serve" ]; then
+server_args=("$@")
+if [ "${server_args[1]}" = "/app/musicmind-start.py" ]; then
+    server_args=("${server_args[0]}" "${server_args[@]:2}")
+fi
+if [ "${server_args[0]}" = "python3" ] && [ "${server_args[1]}" = "-m" ] &&
+   [ "${server_args[2]}" = "musicmind_cli" ] && [ "${server_args[3]}" = "serve" ]; then
     legacy_args=()
     if [ -f /app/config.py ]; then
         legacy_args=(--legacy-file /app/config.py)

@@ -1,6 +1,7 @@
 """Load bootstrap configuration and assemble the database settings service."""
 
 import json
+import logging
 import os
 from pathlib import Path
 import runpy
@@ -16,6 +17,9 @@ from musicmind.models.settings import (
     SettingsError,
     SettingsValidationError,
 )
+
+
+_log = logging.getLogger(__name__)
 
 
 SCHEDULER_FIELDS = tuple(
@@ -104,11 +108,12 @@ def _legacy_bool(raw, name):
 
 
 def _legacy_source(legacy_file, environ):
-    if legacy_file:
-        source = _read_legacy_file(legacy_file)
-        return {**source, **_legacy_mapping(environ, SCHEDULER_FIELDS)}
-    source = _legacy_mapping(environ, (*PUBLIC_DEFAULTS, *SECRET_FIELDS))
-    if environ.get("PATH_MAP_JSON"):
+    source = {
+        **_legacy_mapping(environ, (*PUBLIC_DEFAULTS, *SECRET_FIELDS)),
+        **(_read_legacy_file(legacy_file) if legacy_file else {}),
+        **_legacy_mapping(environ, SCHEDULER_FIELDS),
+    }
+    if "PATH_MAP" not in source and environ.get("PATH_MAP_JSON"):
         try:
             source["PATH_MAP"] = json.loads(environ["PATH_MAP_JSON"])
         except json.JSONDecodeError:
@@ -133,10 +138,21 @@ def import_legacy(settings: SettingsService, legacy_file, environ, *, check=Fals
             raise SettingsValidationError({"FOR_YOU_ACCOUNT_ID": "Enter a positive Plex account ID."}) from None
     if "your_nas_ip" in str(values.get("PLEX_URL", "")).lower():
         values["PLEX_URL"] = ""
-    secrets = {
-        name: value for name, value in _legacy_mapping(source, SECRET_FIELDS).items()
-        if value and value not in ("YOUR_PLEX_TOKEN", "YOUR_OPENAI_API_KEY")
-    }
+    secrets = {}
+    for name, value in _legacy_mapping(source, SECRET_FIELDS).items():
+        if isinstance(value, str):
+            value = value.strip()
+        if value and value not in ("YOUR_PLEX_TOKEN", "YOUR_OPENAI_API_KEY"):
+            secrets[name] = value
     if not values and not secrets:
         return False
-    return settings.seed(values, secrets, check=check, if_empty=if_empty)
+    try:
+        return settings.seed(values, secrets, check=check, if_empty=if_empty)
+    except SettingsValidationError as exc:
+        if check or not if_empty or exc.errors.keys() != {"ACOUSTID_KEY"}:
+            raise
+        _log.warning("Skipped an invalid legacy AcoustID key. Set a valid key in Settings.")
+        del secrets["ACOUSTID_KEY"]
+        if not values and not secrets:
+            return False
+        return settings.seed(values, secrets, check=False, if_empty=True)

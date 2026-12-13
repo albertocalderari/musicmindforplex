@@ -113,6 +113,37 @@ def test_legacy_validation_and_import_once(settings, tmp_path):
         import_legacy(service, legacy, environ)
 
 
+def test_partial_legacy_file_imports_missing_environment_settings(settings, tmp_path):
+    service, _, _ = settings
+    legacy = tmp_path / "legacy.py"
+    legacy.write_text("ACOUSTID_KEY = 'fixture-acoustid\\n'\nMUSIC_LIB = 'My library'\n")
+    assert import_legacy(service, legacy, {
+        "PLEX_URL": "http://plex.local",
+        "PLEX_TOKEN": "fixture-token",
+        "MUSIC_LIB": "Env library",
+        "PATH_MAP_JSON": '{"/plex/music":"/media/music"}',
+        "LASTFM_HOURLY_ENABLED": "false",
+    }, if_empty=True)
+
+    runtime = service.runtime()
+    assert runtime.PLEX_TOKEN == "fixture-token"
+    assert runtime.ACOUSTID_KEY == "fixture-acoustid"
+    assert runtime.MUSIC_LIB == "My library"
+    assert runtime.PATH_MAP == {"/plex/music": "/media/music"}
+    assert runtime.LASTFM_HOURLY_ENABLED is False
+
+
+def test_startup_import_skips_invalid_optional_acoustid(settings):
+    service, *_ = settings
+    legacy = {"ACOUSTID_KEY": "invalid key", "MUSIC_LIB": "My library"}
+    with pytest.raises(SettingsValidationError) as exc:
+        import_legacy(service, None, legacy, check=True)
+    assert set(exc.value.errors) == {"ACOUSTID_KEY"}
+    assert import_legacy(service, None, legacy, if_empty=True)
+    assert service.runtime().MUSIC_LIB == "My library"
+    assert service.runtime().ACOUSTID_KEY == ""
+
+
 def test_legacy_database_guard_prevents_empty_database_creation(tmp_path, monkeypatch):
     monkeypatch.setenv("MUSICMIND_DB_PATH", str(tmp_path / "musicmind.db"))
     monkeypatch.setenv("MUSICMIND_BASE_DIR", str(tmp_path))

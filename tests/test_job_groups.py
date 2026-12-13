@@ -1,4 +1,4 @@
-"""Durable execution, conflict admission, output retention and group behavior."""
+"""Durable execution, conflict admission, pod output and group behavior."""
 
 import sys
 import asyncio
@@ -15,7 +15,7 @@ from musicmind.application import job_worker
 from musicmind.application.job_tasks import Tasks
 from musicmind.application.jobs import Jobs
 from musicmind.clients.database import Database
-from musicmind.clients.database.jobs import RETENTION_SECONDS, JobStore, init_schema
+from musicmind.clients.database.jobs import JobStore, init_schema
 from musicmind.clients.kubernetes import KubernetesError
 from musicmind.db.schema import init_all
 from musicmind_ui import jobs
@@ -28,6 +28,7 @@ class Cluster:
     def __init__(self):
         self.jobs = {}
         self.launches = []
+        self.pod_logs = {}
         self.delay_response = False
         self.offline = False
 
@@ -35,6 +36,9 @@ class Cluster:
         if self.offline:
             raise KubernetesError("Unavailable")
         return self.jobs.get(name)
+
+    def pod_log(self, run_id, job_uid, pod_uid):
+        return self.pod_logs.get((run_id, job_uid, pod_uid), "")
 
     def create(self, name, run_id, long_running):
         self.launches.append((name, run_id, long_running))
@@ -66,7 +70,7 @@ def system(tmp_path):
     )
     provider = SimpleNamespace(runtime=lambda: settings)
     cluster = Cluster()
-    clock = Mock(return_value=2 * RETENTION_SECONDS)
+    clock = Mock(return_value=1_209_600)
     return Jobs(store, cluster, provider, clock), store, cluster, provider, clock
 
 
@@ -81,7 +85,7 @@ def test_section_buttons_cover_every_listed_job():
     ("album", "No album matched for that artist in Plex."),
     ("tracks", "The matched Plex album has no tracks to refresh."),
 ])
-def test_album_refresh_records_no_match_as_failed(system, apply, missing, message):
+def test_album_refresh_records_no_match_as_failed(system, apply, missing, message, capsys):
     service, store, _, provider, clock = system
     provider.runtime().MUSIC_LIB = "Music"
     plex = Mock()
@@ -100,8 +104,9 @@ def test_album_refresh_records_no_match_as_failed(system, apply, missing, messag
 
     result = service.status("resync", execution_id=run_id)
     assert result["status"] == "failed"
-    assert message in result["log"]
-    assert "private Plex response" not in result["log"]
+    output = capsys.readouterr().err
+    assert message in output
+    assert "private Plex response" not in output
 
 
 def test_album_refresh_previews_and_applies_a_match(system):
@@ -133,7 +138,7 @@ def test_album_refresh_previews_and_applies_a_match(system):
         assert tuple(conn.execute("SELECT artist, album, title FROM tracks").one()) == ("Artist", "Album", "Track")
 
 
-def test_group_continues_after_failure_without_creating_child_jobs(system):
+def test_group_continues_after_failure_without_creating_child_jobs(system, capsys):
     service, store, cluster, provider, clock = system
     execution_id = service.start("group_analysis")["execution_id"]
     tasks = Mock(settings=provider.runtime())
@@ -144,7 +149,7 @@ def test_group_continues_after_failure_without_creating_child_jobs(system):
     assert len(cluster.launches) == 1
     result = service.status("group_analysis")
     assert result["exit_code"] == 1
-    assert "Section finished with failures: fingerprint" in result["log"]
+    assert "Section finished with failures: fingerprint" in capsys.readouterr().err
 
 
 def test_full_sync_skips_dependents_but_runs_independent_tasks_in_one_job(system):
@@ -276,28 +281,8 @@ def test_missing_job_is_interrupted_but_outage_and_completed_ttl_preserve_status
     assert service.status("ingest")["status"] == "succeeded"
 
 
-def test_strict_retention_prunes_all_runs_on_write_and_empty_read(system):
-    service, store, _, _, clock = system
-    run_a = service.start("ingest")["execution_id"]
-    run_b = service.start("fingerprint")["execution_id"]
-    now = clock()
-    boundary = now - RETENTION_SECONDS
-    with store.db.connection() as conn:
-        conn.executemany("INSERT INTO job_events(run_id,created,channel,text) VALUES (?,?,'stderr',?)", [
-            (run_a, boundary - 1, "old-a"), (run_a, boundary, "edge"),
-            (run_b, boundary - 1, "old-b"),
-        ])
-    store.append(run_a, [(now, "stdout", None, "new")], now)
-    with store.db.connection() as conn:
-        assert conn.execute("SELECT text FROM job_events ORDER BY id").fetchall() == [("edge",), ("new",)]
-        conn.execute("INSERT INTO job_events(run_id,created,channel,text) VALUES (?,?,'stderr',?)",
-                     (run_a, boundary - 1, "newly-seeded-old"))
-    assert service.logs(run_b) == []
-    assert [event["text"] for event in service.logs(run_a)] == ["edge", "new"]
-
-
-def test_output_pins_execution_and_redacts_credentials(system):
-    service, store, _, provider, clock = system
+def test_output_pins_execution_and_redacts_credentials(system, capsys):
+    service, store, cluster, provider, clock = system
     first = service.start("ingest")["execution_id"]
     def emit(*args, **kwargs):
         logger = logging.getLogger(__name__)
@@ -308,14 +293,19 @@ def test_output_pins_execution_and_redacts_credentials(system):
     tasks = Mock()
     tasks.run.side_effect = emit
     assert job_worker.run(store, first, "pod", provider, lambda _: tasks, clock) == 1
-    output = service.logs(first)
-    assert output[0]["text"] == "one\n"
-    assert "private-openai-key" not in output[1]["text"]
-    assert "secret" not in output[1]["text"]
+    output = capsys.readouterr().err
+    assert "Worker started ingest\n" in output
+    assert "one\n" in output
+    assert "Worker finished ingest (exit 1)\n" in output
+    assert "private-openai-key" not in output
+    assert "secret" not in output
+    first_run = store.get(first)
+    cluster.pod_logs[(first, first_run["job_uid"], "pod")] = output
     second = service.start("ingest")["execution_id"]
-    assert service.status("ingest", execution_id=first)["log"] == "".join(row["text"] for row in output)
+    assert service.status("ingest", execution_id=first)["log"] == output
     assert service.status("ingest", execution_id=second)["log"] == ""
-    assert service.logs(first, after=output[0]["id"]) == output[1:]
+    cluster.pod_logs[(first, first_run["job_uid"], "pod")] = None
+    assert service.status("ingest", execution_id=first)["log"] == "The worker pod is no longer available."
 
 
 def test_dispatch_reads_changed_settings_and_retries_the_current_slot(system):
@@ -464,7 +454,7 @@ def test_simultaneous_dispatchers_admit_one_execution_for_the_slot(system):
     assert {run_id for _, run_id, _ in cluster.launches} == {results[0]["execution_id"]}
 
 
-def test_worker_flushes_partial_output_before_recording_interruption(system):
+def test_worker_flushes_partial_output_before_recording_interruption(system, capsys):
     service, store, _, provider, clock = system
     execution_id = service.start("ingest")["execution_id"]
 
@@ -477,7 +467,7 @@ def test_worker_flushes_partial_output_before_recording_interruption(system):
     assert job_worker.run(store, execution_id, "pod", provider, lambda _: tasks, clock) == 143
     result = service.status("ingest", execution_id=execution_id)
     assert result["status"] == "interrupted"
-    assert result["log"] == "interrupted partial line"
+    assert capsys.readouterr().out == "interrupted partial line"
 
 
 def test_start_stays_inline_and_select_job_resolves_labels():
@@ -485,9 +475,12 @@ def test_start_stays_inline_and_select_job_resolves_labels():
 
 
 async def _start_stays_inline_and_select_job_resolves_labels():
-    from musicmind_ui.state import UI
+    from musicmind_ui.state import build
+
+    ui = build(Mock(), Mock(), Mock())
 
     class State:
+        poll_jobs = ui.poll_jobs
         job_service = Mock()
         job_service.start.return_value = {"execution_id": "run"}
         job_load = AsyncMock()
@@ -503,12 +496,13 @@ async def _start_stays_inline_and_select_job_resolves_labels():
     for name, label in [("ingest", "Sync Plex Library"), ("lastfm", "Sync Last.fm")]:
         state = State()
         State.job_service.reset_mock()
-        async for _ in UI.start_job.fn(state, name):
+        async for _ in ui.start_job.fn(state, name):
             pass
         State.job_service.start.assert_called_once_with(name)
         assert not state.job_dialog_open
         assert state.pending_jobs == []
-        async for _ in UI.select_job.fn(state, name):
+        assert not state.job_errors[name]
+        async for _ in ui.select_job.fn(state, name):
             pass
         assert state.selected_job_label == label
         assert state.job_dialog_open

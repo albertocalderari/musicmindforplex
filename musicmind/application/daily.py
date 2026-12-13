@@ -80,12 +80,21 @@ class DailyPlaylist:
         return {"day": day, "timezone": self.settings.timezone, "tracks": tracks,
                 "context": context, "fallback": fallback, "selection_errors": errors}
 
-    def run(self, now: datetime, *, dry_run=False):
+    def run(self, now: datetime, *, dry_run=False, force=False):
         now = now.astimezone(ZoneInfo(self.settings.timezone))
         day = now.date().isoformat()
         with for_you.daily_lock(self.db.path) as acquired:
             if not acquired:
                 return {"status": "busy", "day": day}
+            if force:
+                self.current()  # Validate the existing Plex playlist before choosing tracks.
+                payload = self.choose(now, day, dry_run)
+                if dry_run:
+                    return {"status": "preview", **payload}
+                self.publish(self.plex, payload, self.settings.library)
+                self.store.replace_completed(day, payload, datetime.now(timezone.utc))
+                log.info("For You force refreshed for %s (%s songs).", day, for_you.TRACK_COUNT)
+                return {"status": "completed", **payload}
             status, payload = self.store.load(day)
             if len(payload.get("tracks", [])) != for_you.TRACK_COUNT:
                 payload = {}

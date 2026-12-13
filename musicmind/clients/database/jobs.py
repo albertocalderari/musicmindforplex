@@ -1,11 +1,10 @@
-"""Durable runs, admission claims and seven-day job output."""
+"""Durable job runs and admission claims."""
 
 import json
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 
-RETENTION_SECONDS = 7 * 24 * 60 * 60
 ACTIVE = ("pending", "running", "cancelling")
 
 
@@ -34,13 +33,6 @@ def init_schema(conn):
         CREATE TABLE IF NOT EXISTS job_claims (
             key TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES job_runs(id)
         );
-        CREATE TABLE IF NOT EXISTS job_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            run_id TEXT NOT NULL REFERENCES job_runs(id),
-            created REAL NOT NULL, channel TEXT NOT NULL, stage TEXT, text TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS job_events_time ON job_events(created);
-        CREATE INDEX IF NOT EXISTS job_events_run ON job_events(run_id, id);
     """)
 
 
@@ -172,29 +164,3 @@ class JobStore:
         with self.db.connection() as conn:
             conn.execute("UPDATE job_runs SET progress = ? WHERE id = ?",
                          (json.dumps(progress), run_id))
-
-    def append(self, run_id, events, now):
-        with self.db.connection() as conn:
-            conn.executemany("""
-                INSERT INTO job_events(run_id, created, channel, stage, text) VALUES (?, ?, ?, ?, ?)
-            """, [(run_id, *event) for event in events])
-            conn.execute("DELETE FROM job_events WHERE created < ?", (now - RETENTION_SECONDS,))
-
-    def logs(self, run_id, now, *, after=None, limit=120):
-        limit = min(max(int(limit), 1), 500)
-        with self.db.connection() as conn:
-            conn.execute("DELETE FROM job_events WHERE created < ?", (now - RETENTION_SECONDS,))
-            fields = "id, created, channel, stage, text"
-            if after is None:
-                cursor = conn.execute(f"""
-                    SELECT {fields} FROM job_events WHERE run_id = ? ORDER BY id DESC LIMIT ?
-                """, (run_id, limit))
-                rows = cursor.fetchall()[::-1]
-            else:
-                cursor = conn.execute(f"""
-                    SELECT {fields} FROM job_events WHERE run_id = ? AND id > ?
-                    ORDER BY id ASC LIMIT ?
-                """, (run_id, after, limit))
-                rows = cursor.fetchall()
-            columns = cursor.keys()
-            return [dict(zip(columns, row)) for row in rows]

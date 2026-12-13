@@ -10,7 +10,12 @@ from musicmind.application.builder import build
 from musicmind.clients.database import Database
 from musicmind.models.errors import IntegrationUnavailable
 from musicmind_ui.collection import ranked_rows, timeline_rows
-from musicmind_ui.state import UI
+from musicmind_ui.state import build as build_ui
+
+
+@pytest.fixture
+def UI():
+    return build_ui(Mock(), Mock(), Mock())
 
 
 def test_timeline_gaps_are_not_zero_and_periods_are_ordered():
@@ -35,7 +40,7 @@ def payload():
             'listening_granularity': 'year', 'listening_by_year': [{'year': '2025', 'plays': 4}]}
 
 
-def test_refresh_failure_keeps_data_and_pagination_is_independent():
+def test_refresh_failure_keeps_data_and_pagination_is_independent(UI):
     async def check():
         state = UI(_reflex_internal_init=True)
         with patch.object(UI, 'application', Mock(stats_data=Mock(return_value=payload())), create=True):
@@ -84,7 +89,7 @@ def test_metadata_counts_only_current_artists_and_includes_missing_gender(tmp_pa
     assert {r['gender']: r['cnt'] for r in data['by_gender']} == {'unknown': 1, 'Unclassified': 1}
 
 
-def test_initial_failure_is_not_an_empty_success():
+def test_initial_failure_is_not_an_empty_success(UI):
     async def check():
         state = UI(_reflex_internal_init=True)
         with patch.object(UI, 'application', Mock(stats_data=Mock(side_effect=IntegrationUnavailable('offline'))), create=True):
@@ -96,7 +101,7 @@ def test_initial_failure_is_not_an_empty_success():
     asyncio.run(check())
 
 
-def test_late_response_does_not_overwrite_newer_response():
+def test_late_response_does_not_overwrite_newer_response(UI):
     import threading
     started, release = threading.Event(), threading.Event()
     calls = 0
@@ -137,7 +142,7 @@ def test_stats_page_compiles():
 
 
 @pytest.mark.parametrize('limit', ['10', '25', '50', '100'])
-def test_all_result_limits_keep_at_most_ten_rows_visible(limit):
+def test_all_result_limits_keep_at_most_ten_rows_visible(UI, limit):
     async def check():
         state = UI(_reflex_internal_init=True)
         data = payload()
@@ -156,7 +161,7 @@ def test_all_result_limits_keep_at_most_ten_rows_visible(limit):
     asyncio.run(check())
 
 
-def test_combined_chart_sums_sources_per_period_without_accumulating():
+def test_combined_chart_sums_sources_per_period_without_accumulating(UI):
     state = UI(_reflex_internal_init=True)
     state.stats = {'combined_listening_by_year': [{'year': '2020', 'plays': 3}],
                    'combined_listening_by_month': [{'month': '2020-01', 'plays': 2, 'lastfm': 1, 'plex': 1},

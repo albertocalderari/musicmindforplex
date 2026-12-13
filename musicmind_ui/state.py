@@ -48,9 +48,12 @@ def _guide() -> str:
     return (PROJECT_ROOT / "USER-MANUAL.md").read_text()
 
 
-class UI(rx.State):
+class UIState(rx.State, mixin=True):
+    # Background events receive a StateProxy. Access dependencies through self
+    # so Reflex forwards the lookup to the underlying state instance.
     application: ClassVar[Application]
     settings_service: ClassVar[SettingsService]
+    job_service: ClassVar[jobs.Jobs]
 
     build_version: str = os.environ.get("MUSICMIND_BUILD_VERSION", "development")
     itunes_importing: bool = False
@@ -63,7 +66,7 @@ class UI(rx.State):
         self.ratings_result = "Syncing ratings with Plex; existing Plex ratings take priority…"
         yield
         try:
-            result = await _call(type(self).application.sync_ratings)
+            result = await _call(self.application.sync_ratings)
             self.ratings_result = (
                 f"Plex ratings: {result['refreshed']} imported from Plex, {result['synced']} filled in Plex, "
                 f"{result['unchanged']} already up to date, {result['failed']} failed."
@@ -85,7 +88,7 @@ class UI(rx.State):
             if not (files[0].filename or "").lower().endswith(".xml"):
                 raise ValueError("Select an XML library export.")
             data = await files[0].read(MAX_UPLOAD_BYTES + 1)
-            result = await _call(type(self).application.import_itunes, data)
+            result = await _call(self.application.import_itunes, data)
             self.itunes_result = (
                 f"Imported {result['imported']} tracks; {result['matched']} stored tracks matched to Plex; "
                 f"{result['skipped']} skipped. Reimporting does not add duplicate plays."
@@ -103,7 +106,7 @@ class UI(rx.State):
 
     async def refresh_capabilities(self):
         try:
-            settings = await asyncio.to_thread(type(self).settings_service.view)
+            settings = await asyncio.to_thread(self.settings_service.view)
         except SettingsError:
             self.lastfm_available = self.lastfm_sync_available = False
             return
@@ -200,7 +203,6 @@ class UI(rx.State):
     query_rows: list[list[str]] = []
     gaps: list[dict] = []
     gap_buckets: list[dict] = []
-    job_service: ClassVar[jobs.Jobs]
     selected_job_execution_id: str = ""
     resync_preview_execution_id: str = ""
     selected_job: str = "fullsync"
@@ -312,10 +314,10 @@ class UI(rx.State):
         self.show_all_playlists = False
         try:
             genres, countries, playlists, home_stats = await asyncio.gather(
-                _call(type(self).application.genres),
-                _call(type(self).application.countries),
-                _call(type(self).application.playlists),
-                _call(type(self).application.home_stats),
+                _call(self.application.genres),
+                _call(self.application.countries),
+                _call(self.application.playlists),
+                _call(self.application.home_stats),
             )
             self.genres = sorted(genres, key=lambda x: x.get("tag", ""))
             self.countries = sorted(countries, key=lambda x: x.get("country", ""))
@@ -345,7 +347,7 @@ class UI(rx.State):
         try:
             payload = {**self.filters, "prompt": self.prompt, "buckets": self.buckets,
                        "unplayed": self.unplayed, "instrumental": self.instrumental}
-            result = await _call(type(self).application.preview, payload)
+            result = await _call(self.application.preview, payload)
             self.tracks = tracks_for_display(result.get("tracks", []))
             self.has_searched = True
             self.tags = result.get("tags", [])
@@ -364,7 +366,7 @@ class UI(rx.State):
             self.suggestions = []
             return
         try:
-            result = await _call(type(self).application.based_on_search, self.based_on_query)
+            result = await _call(self.application.based_on_search, self.based_on_query)
             self.suggestions = result.get("results", [])
         except Exception as exc:
             self.message = _error_message(exc)
@@ -380,7 +382,7 @@ class UI(rx.State):
             payload = {**seed, "limit": self.filters.get("limit", "30"),
                        "max_per_artist": self.filters.get("max_per_artist", "1"),
                        "order": self.filters.get("order", "BPM flow")}
-            result = await _call(type(self).application.based_on, payload)
+            result = await _call(self.application.based_on, payload)
             self.tracks = tracks_for_display(result.get("tracks", []))
             self.has_searched = True
             self.tags = [f"Based on: {seed.get('label', '')}"]
@@ -397,7 +399,7 @@ class UI(rx.State):
         self.message = ""
         yield rx.toast("Finding tracks…", id="playlist-result", duration=60000)
         try:
-            result = await _call(type(self).application.onthisday, {
+            result = await _call(self.application.onthisday, {
                 "date": self.on_this_day, "limit": self.filters.get("limit", "30"),
                 "max_per_artist": self.filters.get("max_per_artist", "1"),
                 "order": self.filters.get("order", "BPM flow")})
@@ -417,10 +419,12 @@ class UI(rx.State):
         self.busy = True
         yield
         try:
-            result = await _call(type(self).application.create, {
+            result = await _call(self.application.create, {
                 "name": self.playlist_name, "rating_keys": [t["rating_key"] for t in self.tracks],
                 "prompt": self.prompt})
             self.message = f"Created {result.get('name')} with {result.get('count')} tracks in Plex"
+            if warning := result.get("warning"):
+                self.message += f". {warning}"
             async for _ in self.home_load():
                 yield
         except Exception as exc:
@@ -435,7 +439,7 @@ class UI(rx.State):
         self.stats_error = ""
         yield
         try:
-            data = await _call(type(self).application.stats_data, genre_limit=int(self.genre_limit),
+            data = await _call(self.application.stats_data, genre_limit=int(self.genre_limit),
                                artist_limit=int(self.artist_limit), country_limit=int(self.country_limit))
             if request != self.stats_request:
                 return
@@ -488,7 +492,7 @@ class UI(rx.State):
 
     async def logs_load(self):
         try:
-            self.logs = await _call(type(self).application.query_logs)
+            self.logs = await _call(self.application.query_logs)
         except Exception as exc:
             self.message = _error_message(exc)
 
@@ -496,7 +500,7 @@ class UI(rx.State):
         self.busy = True
         yield
         try:
-            result = await _call(type(self).application.query, {"sql": self.sql})
+            result = await _call(self.application.query, {"sql": self.sql})
             self.query_columns = result.get("columns", [])
             self.query_rows = [[str(v) for v in row] for row in result.get("rows", [])]
             self.message = f"{len(self.query_rows)} rows"
@@ -507,7 +511,7 @@ class UI(rx.State):
 
     async def gaps_load(self):
         try:
-            self.gaps = await _call(type(self).application.gaps)
+            self.gaps = await _call(self.application.gaps)
             categories = [("worth_acquiring", "Worth acquiring", "Frequently played artists to add to your collection.", "music"),
                           ("classical", "Classical", "Composers and performers missing from your library.", "piano"),
                           ("ambient_meditation", "Ambient / Meditation", "Atmospheric and meditative listening to revisit.", "waves"),
@@ -524,7 +528,7 @@ class UI(rx.State):
     async def job_load(self):
         try:
             execution_id = self.selected_job_execution_id if self.job_dialog_open else ""
-            result = await _call(type(self).job_service.status, self.selected_job, execution_id=execution_id or None)
+            result = await _call(self.job_service.status, self.selected_job, execution_id=execution_id or None)
             if self.job_dialog_open and not self.selected_job_execution_id:
                 self.selected_job_execution_id = result["execution_id"] or ""
             self.job_log = result["log"]
@@ -563,11 +567,12 @@ class UI(rx.State):
     async def jobs_load(self):
         names = ["fullsync"]
         names.extend(name for group, _, entries in JOB_GROUPS for name, _, _ in entries)
-        names.extend(["synapse_full", "synapse_limited", "synapse_count", "synapse_estimate", "resync", "for_you"])
+        names.extend(["synapse_full", "synapse_limited", "synapse_count", "synapse_estimate", "resync",
+                      "for_you", "for_you_refresh"])
         names.extend(jobs.GROUP_COMMANDS)
         names.extend(jobs.TEST_COMMANDS)
         try:
-            results = await _call(type(self).job_service.status_many, names)
+            results = await _call(self.job_service.status_many, names)
         except Exception as exc:
             results = {}
             self.message = str(exc)
@@ -587,7 +592,7 @@ class UI(rx.State):
                 self.resync_preview_requested = False
         self.running_jobs = [name for name, result in results.items() if result["running"]]
         try:
-            self.synapse = await _call(type(self).application.synapse_status)
+            self.synapse = await _call(self.application.synapse_status)
         except Exception as exc:
             self.message = str(exc)
         await self.job_load()
@@ -595,7 +600,7 @@ class UI(rx.State):
     async def admin_load(self):
         self.job_dialog_open = False
         await self.jobs_load()
-        return UI.poll_jobs
+        return self.__class__.poll_jobs
 
     @rx.event(background=True)
     async def poll_jobs(self):
@@ -610,7 +615,7 @@ class UI(rx.State):
     async def watch_job(self):
         # Queue polling as a background task, releasing the event queue so
         # Status, Close, and other controls respond during long jobs.
-        yield UI.poll_jobs
+        yield self.__class__.poll_jobs
 
     async def select_job(self, name: str):
         self.selected_job = name
@@ -637,12 +642,12 @@ class UI(rx.State):
         self.job_errors[name] = ""
         yield
         try:
-            result = await _call(type(self).job_service.start, name)
+            result = await _call(self.job_service.start, name)
             if name in jobs.TEST_COMMANDS:
                 self.selected_job = name
                 self.selected_job_execution_id = result["execution_id"] or ""
             await self.jobs_load()
-            yield UI.poll_jobs
+            yield self.__class__.poll_jobs
         except Exception as exc:
             self.job_errors[name] = str(exc)
         finally:
@@ -655,7 +660,7 @@ class UI(rx.State):
         yield
         try:
             execution_id = self.selected_job_execution_id if self.job_dialog_open and name == self.selected_job else ""
-            await _call(type(self).job_service.stop, name, execution_id=execution_id or None)
+            await _call(self.job_service.stop, name, execution_id=execution_id or None)
             await self.jobs_load()
         except Exception as exc:
             self.job_errors[name] = str(exc)
@@ -680,10 +685,10 @@ class UI(rx.State):
         self.resync_preview_requested = not apply
         yield
         try:
-            result = await _call(type(self).job_service.start, name, [artist, album] + (["--run"] if apply else []))
+            result = await _call(self.job_service.start, name, [artist, album] + (["--run"] if apply else []))
             self.resync_preview_execution_id = "" if apply else result["execution_id"]
             await self.jobs_load()
-            yield UI.poll_jobs
+            yield self.__class__.poll_jobs
         except Exception as exc:
             self.resync_preview_requested = False
             self.job_errors[name] = str(exc)
@@ -697,7 +702,7 @@ class UI(rx.State):
         self.job_dialog_open = True
         yield
         try:
-            result = await _call(type(self).job_service.start, "synapse_limited", [self.synapse_limit])
+            result = await _call(self.job_service.start, "synapse_limited", [self.synapse_limit])
             self.selected_job_execution_id = result["execution_id"] or ""
             self.message = "Limited Synapse run started"
             await self.job_load()
@@ -708,26 +713,26 @@ class UI(rx.State):
 
     async def scan_plex(self):
         try:
-            result = await _call(type(self).application.scan)
+            result = await _call(self.application.scan)
             self.message = result.get("message", "Scan requested")
         except Exception as exc:
             self.message = _error_message(exc)
 
     async def synapse_load(self):
         try:
-            self.synapse = await _call(type(self).application.synapse_status)
+            self.synapse = await _call(self.application.synapse_status)
         except Exception as exc:
             self.message = _error_message(exc)
 
     async def synapse_errors_load(self):
         try:
-            self.synapse_errors = await _call(type(self).application.synapse_errors_view)
+            self.synapse_errors = await _call(self.application.synapse_errors_view)
         except Exception as exc:
             self.message = _error_message(exc)
 
     async def playlists_load(self):
         try:
-            result = await _call(type(self).application.playlists)
+            result = await _call(self.application.playlists)
             self.plex_machine_id = result.get("machineId", "")
             self.playlists = [
                 {**item, "url": f"https://app.plex.tv/desktop/#!/server/{self.plex_machine_id}/playlist?key=%2Fplaylists%2F{item['key']}"}
@@ -744,7 +749,7 @@ class UI(rx.State):
         try:
             self.audit = {}
             self.audit_tracks = []
-            self.audit = await _call(type(self).application.playlist_audit_data, int(key))
+            self.audit = await _call(self.application.playlist_audit_data, int(key))
             self.audit_tracks = [
                 {"number": str(index), "title": track.get("title") or "Untitled",
                  "artist": track.get("artist") or "Unknown artist",
@@ -766,15 +771,18 @@ class UI(rx.State):
 
     async def run_assertion(self, key: str):
         try:
-            self.audit = await _call(type(self).application.run_assertion, key)
+            self.audit = await _call(self.application.run_assertion, key)
         except Exception as exc:
             self.message = _error_message(exc)
 
 
 
 
-def build(application: Application, settings: SettingsService, job_service: jobs.Jobs) -> type[UI]:
-    UI.application = application
-    UI.settings_service = settings
-    UI.job_service = job_service
-    return UI
+def build(application: Application, settings: SettingsService, job_service: jobs.Jobs) -> type[UIState]:
+    class BoundUI(UIState, rx.State):
+        pass
+
+    BoundUI.application = application
+    BoundUI.settings_service = settings
+    BoundUI.job_service = job_service
+    return BoundUI

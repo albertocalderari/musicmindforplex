@@ -5,19 +5,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 import threading
 
 import httpx
 from fastapi.testclient import TestClient
+from reflex.istate.manager.memory import StateManagerMemory
+from reflex.istate.manager.token import BaseStateToken
+from reflex.istate.proxy import StateProxy
 from reflex.state import MutableProxy
+from reflex_base.event.context import EventContext
+from reflex_base.registry import RegistrationContext
 
 from musicmind.application.builder import build as build_application
 from musicmind.clients.database import Database
 from musicmind.clients.database.settings import SETTINGS_TABLE
+from musicmind.main import build as build_runtime
+from musicmind.models.settings import BootstrapConfig
 from musicmind_ui.http_api import build
-from musicmind_ui.musicmind_ui import app
-from musicmind_ui.state import _call
+from musicmind_ui.musicmind_ui import app, build as build_reflex
+from musicmind_ui.state import _call, build as build_ui
 
 
 class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
@@ -36,6 +43,97 @@ class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
         routes = {"/" if route == "index" else "/" + route for route in app._unevaluated_pages}
         self.assertTrue(expected.issubset(routes))
         self.assertFalse({"/update", "/synapse"} & routes)
+
+    async def test_settings_page_reads_saved_values_from_its_own_application(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def installation(name):
+                bootstrap = BootstrapConfig(
+                    str(root / f"{name}.db"), root, root / f"{name}.key", generate_key=True
+                )
+                runtime = build_runtime(bootstrap)
+                runtime.initialize_database()
+                context = RegistrationContext()
+                with context:
+                    frontend = build_reflex(runtime)
+                return runtime, context, frontend
+
+            first, first_context, first_frontend = installation("first")
+            second, second_context, second_frontend = installation("second")
+            first.settings.update(0, {"MUSIC_LIB": "First Library"}, {})
+            second.settings.update(0, {"MUSIC_LIB": "Second Library"}, {})
+
+            async def load(frontend):
+                ui_load, settings_load = frontend.get_load_events("/settings")
+                root_state = ui_load.state.get_root_state()(_reflex_internal_init=True)
+                state = await root_state.get_state(settings_load.state)
+                async for _ in settings_load.fn(state):
+                    pass
+                assert state.ready
+                return state
+
+            with first_context:
+                state = await load(first_frontend)
+                assert state.draft["MUSIC_LIB"] == "First Library"
+                assert state.ui_state.application is first.application
+                assert state.ui_state.job_service is first.jobs
+                state.edit_toggle("LASTFM_HOURLY_ENABLED", False)
+                state.add_path()
+                async for _ in state.save({
+                    "MUSIC_LIB": "Updated Library",
+                    "LASTFM_USER": "listener",
+                    "LASTFM_KEY": "fixture-key-must-stay-server-side",
+                    "path-prefix-0": "/plex/music",
+                    "path-destination-0": "/mnt/music",
+                }):
+                    pass
+                assert first.settings.view().values["MUSIC_LIB"] == "Updated Library"
+                assert state.revision == 2 and state.ready
+                reloaded = await load(first_frontend)
+                assert reloaded.revision == 2
+                assert reloaded.draft["MUSIC_LIB"] == "Updated Library"
+                assert not reloaded.toggles["LASTFM_HOURLY_ENABLED"]
+                assert reloaded.paths == [{"prefix": "/plex/music", "destination": "/mnt/music"}]
+                assert reloaded.configured["LASTFM_KEY"]
+                assert "fixture-key-must-stay-server-side" not in repr(reloaded.dict())
+
+            with second_context:
+                state = await load(second_frontend)
+                assert state.draft["MUSIC_LIB"] == "Second Library"
+                assert state.ui_state.application is second.application
+                assert state.ui_state.job_service is second.jobs
+                assert not state.configured["LASTFM_KEY"]
+
+    async def test_background_job_poll_resolves_dependencies_through_state_proxy(self):
+        result = {
+            "execution_id": "run-1", "running": False, "status": "succeeded",
+            "exit_code": 0, "log": "Full sync complete",
+        }
+        job_service = Mock()
+        job_service.status_many.return_value = {"fullsync": result}
+        job_service.status.return_value = result
+        application = Mock()
+        application.synapse_status.return_value = {"running": False}
+        with RegistrationContext():
+            ui = build_ui(application, Mock(), job_service)
+            manager = StateManagerMemory()
+            token = BaseStateToken(ident="job-poll", cls=ui)
+            context = EventContext(token=token.ident, state_manager=manager, enqueue_impl=AsyncMock())
+            try:
+                with context:
+                    root = await manager.get_state(token)
+                    proxy = StateProxy(await root.get_state(ui))
+                    await ui.poll_jobs.fn(proxy)
+                    assert proxy.job_state == "Completed"
+                    assert proxy.job_log == result["log"]
+                    assert not proxy.message
+            finally:
+                await manager.close()
+
+        job_service.status_many.assert_called_once()
+        job_service.status.assert_called_once_with("fullsync", execution_id=None)
+        application.synapse_status.assert_called_once_with()
 
     async def test_slow_application_call_does_not_block_another_request(self):
         started, release = threading.Event(), threading.Event()

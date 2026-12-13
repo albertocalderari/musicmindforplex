@@ -6,7 +6,8 @@ JOB_LABELS = [("plex_history", "Sync Plex listening history"), ("fullsync", "Ful
               ("aienrich", "AI enrichment"), ("gaps", "Find collection gaps"),
               ("fingerprint", "Fingerprint tracks"), ("copyforward", "Copy forward analysis"),
               ("dedup", "Duplicate report"), ("varesolve", "Resolve Various Artists"),
-              ("recordingmbid", "Resolve recording IDs"), ("synapse", "Synapse analysis")]
+              ("recordingmbid", "Resolve recording IDs"), ("synapse", "Synapse analysis"),
+              ("for_you", "For You"), ("for_you_refresh", "Force refresh For You")]
 
 
 

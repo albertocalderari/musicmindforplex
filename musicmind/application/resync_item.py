@@ -36,13 +36,10 @@ def resync(conn, server, library_name, artist_name, album_name, run=False):
     except PlexNotFound:
         raise NotFound("No album matched for that artist in Plex. Check the album name and try again.") from None
 
-    genre = None
-    if artist.genres:
-        genre = artist.genres[0].tag
-
     tracks = album.tracks()
     if not tracks:
         raise NotFound("The matched Plex album has no tracks to refresh.")
+    genre = artist.genres[0].tag if artist.genres else None
     _log.info(f"Found {len(tracks)} track(s) in '{artist.title} — {album.title}'")
 
     rows = []

@@ -23,7 +23,6 @@ TABLES = {
     "for_you_listening_checks",
     "job_runs",
     "job_claims",
-    "job_events",
     "installation_settings",
     "lastfm_scrobbles",
     "lastfm_loved",

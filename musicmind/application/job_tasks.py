@@ -37,14 +37,16 @@ class Tasks:
         if name == "plex_scan":
             self._scan()
             return 0
-        if name == "for_you":
+        if name in {"for_you", "for_you_refresh"}:
             from musicmind.application.for_you import build as build_daily
 
             if scheduled and not self.settings.FOR_YOU_ENABLED:
                 _log.info("For You scheduling was disabled before this execution started.")
                 return 1
             now = datetime.now(timezone.utc) if started is None else datetime.fromtimestamp(started, timezone.utc)
-            result = build_daily(self.db, self.settings, self.plex, self.openai_factory).run(now)
+            result = build_daily(self.db, self.settings, self.plex, self.openai_factory).run(
+                now, force=name == "for_you_refresh",
+            )
             _log.info(f"For You · {result['day']} · {result['status']}")
             return 0 if result["status"] in {"completed", "listened", "disabled"} else 1
         if name == "plex_history":

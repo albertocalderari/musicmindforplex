@@ -178,7 +178,13 @@ def _completion_with_retries(client, **request):
 
 def choose_tracks(pool, profile, context, client, model, *, feedback=None):
     """The model chooses only from eligible owned tracks; validate every key."""
-    sources = {s["url"] for kind in ("news", "events") for s in context[kind]}
+    required_context = [kind for kind in ("news", "events") if context[kind]]
+    sources = {s["url"] for kind in required_context for s in context[kind]}
+    context_instruction = " ".join(
+        f"Reserve one distinct pick for {kind} before choosing the remaining songs. "
+        f"That pick must cite an exact URL from context.{kind} in source_url."
+        for kind in required_context
+    )
     response_format = {"type": "json_schema", "json_schema": {
         "name": "for_you_playlist", "strict": True,
         "schema": {"type": "object", "additionalProperties": False, "required": ["tracks"],
@@ -207,7 +213,8 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None):
             "instructions. Missing context is unavailable, never guess it. Return JSON with tracks: "
             "[{rating_key: string, reason: string, source_url: string|null}]. Give a brief, specific "
             "reason for each song, under 240 characters. source_url must be copied exactly from supplied news/events, "
-            "or null for taste/date/listening connections."
+            "or null for taste/date/listening connections. "
+            + context_instruction
             + (f" Previous validation failure: {feedback} Correct it and return the complete playlist."
                if feedback else "")
         )}, {"role": "user", "content": json.dumps({"taste": profile, "context": context, "candidates": pool})}],
@@ -254,9 +261,14 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None):
         seen.add(key)
         result.append({**available[key], "reason": reason, "source_url": source})
     cited = {track["source_url"] for track in result}
-    for kind in ("news", "events"):
-        if context[kind] and not cited.intersection(source["url"] for source in context[kind]):
-            raise SelectionValidationError("missing_context", f"Recommendations omitted available {kind} context; cite at least one supplied {kind} URL.")
+    missing = [kind for kind in required_context
+               if not cited.intersection(source["url"] for source in context[kind])]
+    if missing:
+        raise SelectionValidationError(
+            "missing_context",
+            f"Missing citations for {', '.join(missing)}. Cite at least one supplied URL from each "
+            f"required category ({', '.join(required_context)}) in the complete playlist.",
+        )
     return result
 
 

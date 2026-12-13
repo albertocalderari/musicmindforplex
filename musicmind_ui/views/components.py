@@ -1,10 +1,9 @@
 """Shared navigation, layout, and playlist components."""
 
 import reflex as rx
-from musicmind_ui.state import UI
 
 
-def nav():
+def nav(UI):
     links = [("Playlists", "/"), ("Collection", "/stats"), ("Gaps", "/gaps")]
     admin_groups = [
         ("WORKSPACE", [("settings", "Admin overview", "/admin"), ("brain", "Audio analysis", "/admin#synapse"),
@@ -41,13 +40,13 @@ def nav():
             rx.el.summary(rx.icon("palette", size=17), rx.text("Appearance"),
                           rx.icon("chevron-down", size=14)),
             rx.box(rx.text("Make it yours", class_name="admin-palette-title"),
-                   theme_selector(), class_name="admin-palette-content"),
+                   theme_selector(UI), class_name="admin-palette-content"),
             class_name="admin-palette nav-appearance"),
         class_name="site-nav",
     )
 
 
-def theme_selector():
+def theme_selector(UI):
     return rx.box(
         *[rx.button(
             rx.box(rx.box(), rx.box(), rx.box(), class_name=f"palette-preview preview-{name}"),
@@ -64,9 +63,9 @@ def theme_selector():
     )
 
 
-def shell(title: str, subtitle: str, *children, show_intro: bool = True):
+def shell(UI, title: str, subtitle: str, *children, show_intro: bool = True):
     return rx.box(
-        nav(),
+        nav(UI),
         rx.cond(UI.message != "", rx.callout(UI.message, icon="info", class_name="notice")),
         *children,
         rx.text("MusicMind for Plex · Build ", UI.build_version, class_name="footer"),
@@ -86,13 +85,13 @@ def panel(title: str, *children, class_name: str = "panel", icon: str | None = N
     return rx.box(heading, *children, class_name=class_name)
 
 
-def filter_input(label: str, key: str, placeholder: str = ""):
+def filter_input(UI, label: str, key: str, placeholder: str = ""):
     return rx.box(rx.text(label, class_name="field-label"),
                   rx.input(value=UI.filters.get(key, ""), placeholder=placeholder,
                            on_change=lambda value: UI.set_filter(key, value)), class_name="field")
 
 
-def filter_select(label: str, key: str, options):
+def filter_select(UI, label: str, key: str, options):
     return rx.box(rx.text(label, class_name="field-label"),
                   rx.select(options, value=UI.filters.get(key, ""),
                             on_change=lambda value: UI.set_filter(key, value),

@@ -4,12 +4,11 @@ from random import Random
 
 import reflex as rx
 from musicmind_ui.job_definitions import JOB_GROUPS
-from musicmind_ui.state import UI
 from .components import panel, shell
 
 
 
-def synapse_running_indicator():
+def synapse_running_indicator(UI):
     active = UI.running_jobs.contains("synapse_full") | UI.running_jobs.contains("synapse_limited")
     return rx.box(
         rx.cond(
@@ -22,7 +21,7 @@ def synapse_running_indicator():
     )
 
 
-def fullsync_blocked():
+def fullsync_blocked(UI):
     return (
         UI.running_jobs.contains("ingest")
         | UI.running_jobs.contains("plex_history")
@@ -44,7 +43,7 @@ def fullsync_blocked():
     )
 
 
-def job_status_dialog():
+def job_status_dialog(UI):
     return rx.dialog.root(
         rx.dialog.content(
             rx.hstack(
@@ -114,7 +113,7 @@ def synapse_network_svg() -> str:
     )
 
 
-def job_entry(name, label, detail, group="Library"):
+def job_entry(UI, name, label, detail, group="Library"):
     blocked = UI.running_jobs.contains(f"group_{group.lower()}") | UI.running_jobs.contains("fullsync")
     return rx.box(
         rx.box(rx.text(label, class_name="job-name"), rx.text(detail, class_name="job-description"),
@@ -129,13 +128,14 @@ def job_entry(name, label, detail, group="Library"):
         class_name="job-entry")
 
 
-def admin_page():
+def admin_page(UI):
     all_jobs = [("fullsync", "Full sync"), ("synapse_full", "Audio analysis"),
                 ("synapse_limited", "Limited audio analysis"), ("synapse_count", "Count tracks"),
-                ("resync", "Album refresh")]
+                ("resync", "Album refresh"), ("for_you", "For You"),
+                ("for_you_refresh", "Force refresh For You")]
     all_jobs += [(name, label) for _, _, items in JOB_GROUPS for name, label, _ in items]
     all_jobs += [(f"group_{group.lower()}", group + " tasks") for group, _, _ in JOB_GROUPS]
-    return shell("Admin", "", rx.box(
+    return shell(UI, "Admin", "", rx.box(
         rx.box(rx.heading("Admin", as_="h1", class_name="admin-page-title"),
                rx.text("Sync your library, manage metadata, and follow background jobs."),
                rx.hstack(*[rx.link(label, href=f"#{anchor}") for label, anchor in [
@@ -161,19 +161,33 @@ def admin_page():
               rx.cond(UI.running_jobs.contains("fullsync"), rx.box(rx.text(UI.fullsync_phase),
                       rx.progress(value=UI.fullsync_progress, max=100, class_name="fullsync-progress"),
                       rx.text("Stage " + UI.fullsync_step.to_string() + " of 12")), rx.fragment()),
-              rx.cond(fullsync_blocked(), rx.text("Another pipeline job is active. Full sync can start when it finishes.", class_name="admin-feedback"), rx.fragment()),
+              rx.cond(fullsync_blocked(UI), rx.text("Another pipeline job is active. Full sync can start when it finishes.", class_name="admin-feedback"), rx.fragment()),
               rx.text(UI.job_errors.get("fullsync", ""), role="status", class_name="admin-feedback"),
               rx.hstack(rx.button("Start full sync", on_click=UI.start_job("fullsync"),
-                                  disabled=UI.running_jobs.contains("fullsync") | fullsync_blocked() | UI.pending_jobs.contains("fullsync"),
+                                  disabled=UI.running_jobs.contains("fullsync") | fullsync_blocked(UI) | UI.pending_jobs.contains("fullsync"),
                                   loading=UI.pending_jobs.contains("fullsync")),
                         rx.button("View details", on_click=UI.select_job("fullsync"), variant="outline"), class_name="fullsync-actions"), class_name="panel fullsync-tracker"),
+        panel("For You",
+              rx.text("Generate fresh picks and replace the For You playlist in Plex, even if it was already refreshed or played today."),
+              rx.text(UI.job_errors.get("for_you_refresh", ""), role="status", class_name="admin-feedback"),
+              rx.hstack(
+                  rx.badge(UI.job_states.get("for_you_refresh", "Loading status")),
+                  rx.button("Force refresh For You", on_click=UI.start_job("for_you_refresh"),
+                            disabled=UI.pending_jobs.contains("for_you_refresh")
+                            | UI.running_jobs.contains("for_you_refresh")
+                            | UI.running_jobs.contains("for_you")
+                            | UI.running_jobs.contains("plex_history")
+                            | UI.running_jobs.contains("fullsync"),
+                            loading=UI.pending_jobs.contains("for_you_refresh")),
+                  rx.button("View details", on_click=UI.select_job("for_you_refresh"), variant="outline"),
+                  class_name="fullsync-actions")),
         rx.el.details(rx.el.summary(
                           rx.heading("Library Operations", as_="h2", size="4"),
                           rx.icon("chevron-down", size=20, class_name="library-operations-chevron",
                                   aria_hidden="true")),
                       rx.box(*[
-                          rx.cond(UI.lastfm_sync_available, job_entry(name, label, detail), rx.fragment())
-                          if name == "lastfm" else job_entry(name, label, detail)
+                          rx.cond(UI.lastfm_sync_available, job_entry(UI, name, label, detail), rx.fragment())
+                          if name == "lastfm" else job_entry(UI, name, label, detail)
                           for group, _, items in JOB_GROUPS if group == "Library" for name, label, detail in items
                       ], class_name="job-list"),
                       rx.cond(~UI.lastfm_sync_available, rx.text(
@@ -195,7 +209,7 @@ def admin_page():
                       class_name="admin-library-tools"),
                rx.box(panel("Synapse audio analysis",
                      rx.box(
-                         rx.box(synapse_running_indicator(),
+                         rx.box(synapse_running_indicator(UI),
                                 rx.text("Measure tempo, key, and vocal features across your tracks.", class_name="synapse-summary"),
                                 rx.hstack(
                                     rx.box(rx.text("ANALYZED TRACKS", class_name="synapse-metric-label"),
@@ -229,6 +243,6 @@ def admin_page():
                           rx.box(rx.text("Runs the tasks below in order."),
                                  rx.button("Run all tasks in this group", on_click=UI.start_job(f"group_{group.lower()}"), disabled=UI.running_jobs.contains(f"group_{group.lower()}") | UI.running_jobs.contains("fullsync") | UI.pending_jobs.contains(f"group_{group.lower()}")),
                                  rx.text(UI.job_errors.get(f"group_{group.lower()}", ""), role="status"),
-                                 *[job_entry(name, label, detail, group) for name, label, detail in items], class_name="job-list"), class_name="job-group") for group, description, items in JOB_GROUPS if group != "Library"], class_name="job-groups"),
+                                 *[job_entry(UI, name, label, detail, group) for name, label, detail in items], class_name="job-list"), class_name="job-group") for group, description, items in JOB_GROUPS if group != "Library"], class_name="job-groups"),
                id="advanced-tasks", class_name="admin-section"),
-        job_status_dialog(), class_name="admin-workspace"))
+        job_status_dialog(UI), class_name="admin-workspace"))

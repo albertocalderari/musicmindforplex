@@ -51,3 +51,11 @@ class DailyStore:
         with self.db.connection() as conn:
             conn.execute("UPDATE for_you_runs SET status='completed',completed_at=? WHERE day=?",
                          (completed_at.isoformat(), day))
+
+    def replace_completed(self, day, payload, completed_at):
+        with self.db.connection() as conn:
+            init_daily(conn)
+            conn.execute("""INSERT INTO for_you_runs(day,status,payload,completed_at)
+                VALUES (?,'completed',?,?) ON CONFLICT(day) DO UPDATE SET
+                status=excluded.status, payload=excluded.payload, completed_at=excluded.completed_at""",
+                (day, json.dumps(payload), completed_at.isoformat()))

@@ -1,13 +1,12 @@
 """Logs, database, gaps, audit, update, tests, and guide pages."""
 
 import reflex as rx
-from musicmind_ui.state import UI
 from .components import panel, shell
 from .home import home_art
 
 
-def logs_page():
-    return shell("Query Logs", "Recent searches, errors, and AI usage.",
+def logs_page(UI):
+    return shell(UI, "Query Logs", "Recent searches, errors, and AI usage.",
                  panel("Recent queries", rx.button("Refresh", on_click=UI.logs_load),
                        rx.foreach(UI.logs, lambda entry: rx.box(
                            rx.hstack(rx.text(entry["timestamp"]), rx.text(entry["prompt"]),
@@ -16,8 +15,8 @@ def logs_page():
                            class_name="log-entry"))))
 
 
-def query_page():
-    return shell("Database", "Read-only SQL for your MusicMind library.",
+def query_page(UI):
+    return shell(UI, "Database", "Read-only SQL for your MusicMind library.",
                  panel("Query", rx.text_area(value=UI.sql, on_change=UI.set_sql, width="100%"),
                        rx.button("Run query", on_click=UI.run_query, disabled=UI.busy)),
                  panel("Results", rx.hstack(rx.foreach(UI.query_columns, lambda col: rx.badge(col))),
@@ -25,8 +24,8 @@ def query_page():
                            rx.foreach(row, lambda cell: rx.text(cell)), class_name="query-row"))))
 
 
-def gaps_page():
-    return shell("Missing from Your Collection", "Discover what belongs in your library.",
+def gaps_page(UI):
+    return shell(UI, "Missing from Your Collection", "Discover what belongs in your library.",
         rx.box(rx.text("COLLECTION GAPS", class_name="section-kicker"),
                rx.heading("Worth another listen.", size="7"),
                rx.text("Artists you’ve played at least 50 times on Last.fm that are missing from your Plex library.",
@@ -54,8 +53,8 @@ def gaps_page():
                     class_name="gaps-empty"), rx.fragment()))
 
 
-def audit_page():
-    return shell("Playlist Audit", "Inspect the tracks behind a Plex playlist.",
+def audit_page(UI):
+    return shell(UI, "Playlist Audit", "Inspect the tracks behind a Plex playlist.",
                  panel("Select playlist",
                      rx.hstack(rx.input(value=UI.playlist_key, on_change=UI.set_playlist_key,
                                         placeholder="Playlist key"),
@@ -81,8 +80,8 @@ def audit_page():
                      rx.text("Select a playlist to inspect its tracks and audio analysis.", class_name="audit-caption")))
 
 
-def tests_page():
-    return shell("Tests", "Check library integrity and enrichment results.",
+def tests_page(UI):
+    return shell(UI, "Tests", "Check library integrity and enrichment results.",
                  panel("Script tests", rx.box(*[
                      rx.box(rx.hstack(rx.heading(label, size="3"),
                                       rx.button("Run test", on_click=UI.start_job(key)),
@@ -116,8 +115,8 @@ def tests_page():
                        rx.code_block(UI.job_log, language="text")))
 
 
-def guide_page():
-    return shell("Guide", "How to get the most from MusicMind.",
+def guide_page(UI):
+    return shell(UI, "Guide", "How to get the most from MusicMind.",
                  home_art(),
                  rx.box(rx.markdown(UI.guide_text), class_name="guide-prose"))
 

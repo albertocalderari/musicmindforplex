@@ -38,7 +38,7 @@ For a playlist preview, the application interprets the prompt, applies explicit 
 | Catalogue, analysis, play history and query history | [SQLite client](../musicmind/clients/database/__init__.py) and [schema](../musicmind/db/schema.py) | Persistent across worker and web restarts |
 | Integration settings and encrypted secrets | [Settings service](../musicmind/application/settings.py) and [repository](../musicmind/clients/database/settings.py) | Versioned record in SQLite. The key is outside the database |
 | Job identity, claims, progress and result | [Job store](../musicmind/clients/database/jobs.py) | Persists beyond the Kubernetes Job lifetime |
-| Job output | Same job store | Each read or write prunes events strictly older than seven days across all runs |
+| Job output | Kubernetes worker pod | Admin reads a bounded tail while the worker pod and its logs are available |
 | Daily payload and play checkpoints | [Daily store](../musicmind/clients/database/daily.py) | Independent of job logs and Kubernetes cleanup |
 | Live playlist and track availability | Plex | A successful publication requires verified membership and order |
 
@@ -48,7 +48,7 @@ For a playlist preview, the application interprets the prompt, applies explicit 
 
 Admin and scheduled submissions go through the [job service](../musicmind/application/jobs.py). A transaction reserves the execution ID and conflict keys. The [Kubernetes client](../musicmind/clients/kubernetes.py) creates a named Job using the deployment's worker template. The pod claims the execution atomically before calling any task. This prevents a replacement pod from repeating side effects for the same execution.
 
-The [worker](../musicmind/application/job_worker.py) writes sanitized output in batches. Admin can read logs after a web restart. Group and Full Sync stages run inside one worker pod in dependency order. Failure skips dependent stages and allows unrelated work to continue. Native audio utilities and Synapse's isolated analysis process remain internal to the task. They do not launch Admin or scheduled jobs.
+The [worker](../musicmind/application/job_worker.py) emits sanitized output to the pod, including task boundaries and elapsed time during long runs. Admin uses the stored execution and Kubernetes identities to verify the pod and refresh its output. Group and Full Sync stages run inside one worker pod in dependency order. Failure skips dependent stages and allows unrelated work to continue. Native audio utilities and Synapse's isolated analysis process remain internal to the task. They do not launch Admin or scheduled jobs.
 
 The [dispatcher](../musicmind/job_runtime.py) runs as a Kubernetes CronJob every minute. It reconciles active jobs and considers the current local day for For You and the current hour for Plex history and Last.fm. Automatic checks require the relevant integrations and enabled settings. The deployment uses the same node-local data volume for all three process types. Multiple independent copies of the SQLite file would break coordination.
 
