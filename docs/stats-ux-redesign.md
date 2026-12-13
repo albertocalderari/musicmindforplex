@@ -4,7 +4,7 @@
 
 ## Review basis
 
-The local URL responds with a Reflex application. This review uses `musicmind_ui/views/stats.py`, the associated state, and `assets/reflex.css`. A browser was unavailable, so these are implementation findings and a proposed design, not a verified visual audit of the rendered page. Do not implement against the legacy `web/templates/stats.html`.
+The local URL responds with a Reflex application. This review uses `musicmind_ui/views/stats.py`, the associated state, and `assets/reflex.css`. A browser was unavailable, so these are implementation findings and a proposed design, not a verified visual audit of the rendered page.
 
 ## Design goal
 
@@ -131,7 +131,7 @@ Do not trigger synchronization automatically from this page. Announce loading/er
 2. Update collection styles in `assets/reflex.css` using existing theme tokens; scope changes to this page.
 3. Extend `musicmind_ui/state.py` as needed for explicit loading/error state, pagination, and stale-request handling. Preserve existing endpoint contracts.
 4. Verify backend count semantics before finalizing source captions. If adding timestamps, coverage percentages, date filters, or delta metrics, treat these as separate data-contract work; do not invent values in the UI.
-5. Keep existing CSV export and Admin routes working. Avoid changing the legacy template as part of this task.
+5. Keep existing CSV export and Admin routes working.
 
 ## Acceptance criteria
 

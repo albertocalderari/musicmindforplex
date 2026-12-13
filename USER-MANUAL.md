@@ -19,65 +19,30 @@ You type "late night psychedelic soul" and get a playlist. You ask for "female B
 
 ### Requirements
 
-- Synology NAS or any Linux box running Plex Media Server
-- Python 3.12
-- Plex Media Server
-- OpenAI API key — see [openai.com/pricing](https://openai.com/pricing) for current rates
-- Last.fm account + free API key (optional, but unlocks listening history features)
-- PM2 (Node.js process manager)
+- Plex Media Server and a token MusicMind can use
+- Python 3.14 and `uv` for a native install, or Docker
+- An OpenAI API key for AI playlist and enrichment features
+- A Last.fm username and API key for Last.fm history sync, if you use it
 
 ### Installation
 
-**1. Clone the repo**
+For a native installation, clone the repository and start MusicMind.
 
 ```bash
 git clone https://github.com/earthmonkey419/musicmindforplex.git ~/musicmind
-```
-
-**2. Install Python dependencies**
-
-```bash
 cd ~/musicmind
-sudo python3.12 -m pip install '.[slim]' --break-system-packages
+uv run --extra slim musicmind serve
 ```
 
-Use `'.[full]'` for TensorFlow-backed voice/instrumental detection.
+Use `--extra full` for TensorFlow-backed voice and instrumental detection. See the [Docker guide](DOCKER.md) for container setup.
 
-**3. Configure**
+Open `http://YOUR_NAS_IP:8787/settings` and save your Plex connection, OpenAI key and any optional integrations. The server prepares the database at startup. Run `uv run musicmind ingest` to load your Plex library from the command line, or start the library sync from Admin on a Kubernetes deployment with job execution configured.
 
-```bash
-cp ~/musicmind/config.example.py ~/musicmind/config.py
-# Edit config.py with your credentials
-cd ~/musicmind
-```
+### Settings
 
-**4. Run initial setup (in order)**
+Open **Admin → Settings** to manage your Plex library, OpenAI, Last.fm, For You scheduling, path mappings and AcoustID. A stored credential stays in place when you leave its replacement field blank. Use **Remove saved key** or **Remove saved token**, then **Save settings**, to clear it. New requests and job attempts use the saved values. A job already running keeps the configuration it started with.
 
-```bash
-python3.12 -m musicmind.ingest             # Pull library into database
-python3.12 -m musicmind.plex.tag_tracks              # AI-tag your tracks
-python3.12 -m musicmind.enrichment.enrich_artists               # Artist metadata
-sudo python3.12 -m musicmind.enrichment.enrich_compilations     # Fix Various Artists
-python3.12 -m musicmind.lastfm.sync                  # Sync Last.fm (if configured)
-python3.12 -m musicmind.lastfm.gaps                  # Gap analysis (if Last.fm)
-python3.12 -m musicmind.analysis.listening_context            # Context playlists (if Last.fm)
-sudo python3.12 -m musicmind.plex.write_genres_to_plex --test   # Preview genre write
-sudo python3.12 -m musicmind.plex.write_genres_to_plex --run    # Write genres to Plex
-```
-
-**5. Start the web app**
-
-```bash
-cd ~/musicmind
-sudo pm2 start .venv/bin/python --name "musicmind" -- -m musicmind_cli serve
-sudo pm2 save
-```
-
-**6. Open in browser**
-
-```
-http://YOUR_NAS_IP:8787
-```
+Outside Kubernetes, Settings and interactive playlist workflows are available. Background jobs and automatic schedules require the Kubernetes worker and dispatcher. Use the standalone commands for manual maintenance on a native or Docker Compose install.
 
 ### Getting Your Plex Token
 
@@ -85,12 +50,9 @@ Give MusicMind its own token rather than copying one out of Plex Web --
 a browser-session token stops working the moment you sign that browser
 out of Plex.
 
-1. From the MusicMind folder, run `python3.12 -m musicmind.plex.auth`
-2. Open the link it prints, sign in to Plex, and approve
-3. Put the printed token in `config.py` as `PLEX_TOKEN`, or re-run with
-   `--write` to have it update `config.py` for you (the old file is kept
-   as `config.py.bak-<timestamp>`)
-4. Restart: `sudo pm2 restart musicmind`
+1. From the MusicMind folder, run `uv run python -m musicmind.plex.auth`
+2. Open the link shown in your interactive terminal, sign in to Plex, and approve.
+3. Paste the token into **Settings → Plex**, or add `--write` to store it directly.
 
 It appears in Plex under Authorized Devices as "MusicMind" -- don't
 remove that entry. Manual alternative: play any item in Plex, click
@@ -101,7 +63,7 @@ value from the URL.
 
 1. Go to [last.fm/api/account/create](https://www.last.fm/api/account/create)
 2. Fill in the form — it's free
-3. Copy your API key into `config.py`
+3. Enter your API key and username under **Settings → Last.fm**.
 
 ---
 
@@ -116,6 +78,7 @@ The top navigation bar has links to all sections:
 | 📋 Missing From Your Collection | /gaps   | Artists you scrobble heavily but don't own          |
 | 📊 The Collection               | /stats  | Your library and listening history at a glance      |
 | ⚙️ Admin                        | /admin  | Back Office — sync, tag, and maintain your library  |
+| Settings                        | /settings | Connections, schedules and path mappings            |
 | 🗄️ DB Console                   | /db     | The Ledger — run SQL queries on your music database |
 | 📋 Logs                         | /logs   | Query logs with full OpenAI API detail              |
 | 🔄 Update                       | /update | Version info and update tools                       |
@@ -252,7 +215,7 @@ One-click maintenance jobs. Each streams live output so you can watch progress.
 | **🎼 Tag Instrumentals**         | Uses OpenAI to classify tracks as instrumental or vocal                    |
 | **📋 Refresh Gap Analysis**      | Re-runs gap analysis against current library                               |
 
-_Last.fm buttons only appear if Last.fm is configured in config.py._
+_Last.fm sync is available after saving an API key and username in Settings._
 
 ---
 
@@ -376,7 +339,7 @@ About 30% of most music libraries are compilation tracks — this makes them fir
 
 ## Last.fm Integration
 
-If you configure Last.fm in `config.py`, MusicMind syncs your scrobble history to drive:
+Save your Last.fm key and username in Settings, then run a sync to bring scrobble history into these features.
 
 - Real play counts (more reliable than Plex's own play counting)
 - The **Unplayed only** filter
@@ -384,7 +347,7 @@ If you configure Last.fm in `config.py`, MusicMind syncs your scrobble history t
 - **Your Afternoon**, **Weekend Flow**, **Often Together** context playlists
 - **Listening History by Year** chart in The Collection
 
-Run `lastfm_sync.py` for the first time to pull your full history (this may take a while for large accounts). Subsequent syncs are incremental.
+Run `uv run python -m musicmind.lastfm.sync` to pull your full history. Subsequent syncs are incremental.
 
 ---
 
@@ -443,7 +406,7 @@ Run `enrich_compilations.py` with `sudo` — it needs filesystem access to read 
 - Your library may genuinely not have matching tracks — check Missing From Your Collection
 
 **Last.fm not syncing**
-Check your `LASTFM_KEY` and `LASTFM_USER` in `config.py`. Test with:
+Check your API key and username in **Settings → Last.fm**. From the installation directory, run:
 
 ```bash
 python3.12 -m musicmind.lastfm.sync

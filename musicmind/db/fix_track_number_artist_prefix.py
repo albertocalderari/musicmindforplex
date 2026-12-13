@@ -35,70 +35,80 @@ Usage:
     python3.12 -m musicmind.db.fix_track_number_artist_prefix             # actually fix
 """
 
-import sys, os, re, sqlite3
+import logging
+import sys
+import re
 
-from config import DB_PATH
+from musicmind.clients.database import Database
+from musicmind.config import load_bootstrap, guard_legacy_database
+
+
+_log = logging.getLogger(__name__)
 
 PREFIX_PATTERN = re.compile(r"^\d{1,3}\.\s+")
 
 
 def main():
+    bootstrap = load_bootstrap()
+    guard_legacy_database(bootstrap)
+    return run(Database(bootstrap.db_path))
+
+
+def run(db: Database):
     dry_run = "--dry-run" in sys.argv
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA busy_timeout=60000")
+    with db.connection() as conn:
+        conn.execute("PRAGMA busy_timeout=60000")
 
-    rows = conn.execute(
-        "SELECT rating_key, artist FROM tracks WHERE artist IS NOT NULL"
-    ).fetchall()
-    affected = [
-        (rk, artist, PREFIX_PATTERN.sub("", artist))
-        for rk, artist in rows
-        if PREFIX_PATTERN.match(artist)
-    ]
+        rows = conn.execute(
+            "SELECT rating_key, artist FROM tracks WHERE artist IS NOT NULL"
+        ).fetchall()
+        affected = [
+            (rk, artist, PREFIX_PATTERN.sub("", artist))
+            for rk, artist in rows
+            if PREFIX_PATTERN.match(artist)
+        ]
 
-    print(f"Found {len(affected)} tracks with a leading track-number artist prefix.\n")
+        _log.info(f"Found {len(affected)} tracks with a leading track-number artist prefix.\n")
 
-    if not affected:
-        print("Nothing to do.")
-        conn.close()
-        return
+        if not affected:
+            _log.info("Nothing to do.")
+            return
 
-    old_names = sorted(set(old for _, old, _ in affected))
-    new_names = sorted(set(new for _, _, new in affected))
-    print(
-        f"{len(old_names)} distinct malformed names -> {len(new_names)} distinct real artist names"
-    )
-    print()
-    for rk, old, new in affected[:10]:
-        print(f"  '{old}' -> '{new}'")
-    if len(affected) > 10:
-        print(f"  ... and {len(affected) - 10} more")
+        old_names = sorted(set(old for _, old, _ in affected))
+        new_names = sorted(set(new for _, _, new in affected))
+        _log.info(
+            f"{len(old_names)} distinct malformed names -> {len(new_names)} distinct real artist names"
+        )
+        _log.info("")
+        for rk, old, new in affected[:10]:
+            _log.info(f"  '{old}' -> '{new}'")
+        if len(affected) > 10:
+            _log.info(f"  ... and {len(affected) - 10} more")
 
-    if dry_run:
-        print("\nDRY RUN — nothing changed.")
-        conn.close()
-        return
+        if dry_run:
+            _log.info("\nDRY RUN — nothing changed.")
+            return
 
-    for rk, old, new in affected:
-        conn.execute("UPDATE tracks SET artist = ? WHERE rating_key = ?", (new, rk))
+        for rk, old, new in affected:
+            conn.execute("UPDATE tracks SET artist = ? WHERE rating_key = ?", (new, rk))
 
-    placeholders = ",".join("?" for _ in old_names)
-    cursor = conn.execute(
-        f"DELETE FROM artist_meta WHERE artist IN ({placeholders})", old_names
-    )
-    deleted_meta_rows = cursor.rowcount
+        placeholders = ",".join("?" for _ in old_names)
+        cursor = conn.execute(
+            f"DELETE FROM artist_meta WHERE artist IN ({placeholders})", old_names
+        )
+        deleted_meta_rows = cursor.rowcount
 
-    conn.commit()
-    conn.close()
+        conn.commit()
 
-    print(f"\nDone. Fixed {len(affected)} tracks' artist field.")
-    print(
+    _log.info(f"\nDone. Fixed {len(affected)} tracks' artist field.")
+    _log.info(
         f"Cleared {deleted_meta_rows} stale artist_meta rows for the old malformed names —"
     )
-    print("these will get correctly re-enriched under the real artist name on the next")
-    print("MusicBrainz/AI enrichment run.")
+    _log.info("these will get correctly re-enriched under the real artist name on the next")
+    _log.info("MusicBrainz/AI enrichment run.")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

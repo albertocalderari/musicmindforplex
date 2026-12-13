@@ -4,18 +4,16 @@ MusicMind for Plex - AI Track Tagger
 Sends track metadata to OpenAI gpt-4o-mini and stores rich genre/mood tags.
 """
 
-import sqlite3
+import logging
 import json
 import time
-from openai import OpenAI
-from config import DB_PATH, OPENAI_KEY
-from musicmind.config_check import check_config
 
-check_config(OPENAI_KEY=OPENAI_KEY)
+
+_log = logging.getLogger(__name__)
+
+
 
 BATCH_SIZE = 20
-
-client = OpenAI(api_key=OPENAI_KEY)
 
 
 def init_tags_table(conn):
@@ -82,7 +80,7 @@ Tracks:
 {chr(10).join(lines)}"""
 
 
-def tag_batch(conn, batch):
+def tag_batch(conn, batch, client):
     prompt = build_prompt(batch)
 
     response = client.chat.completions.create(
@@ -117,20 +115,18 @@ def tag_batch(conn, batch):
     conn.commit()
 
 
-def main():
-    print("MusicMind for Plex - AI Track Tagger")
-    print("=" * 40)
+def run(conn, client):
+    _log.info("MusicMind for Plex - AI Track Tagger")
+    _log.info("=" * 40)
 
-    conn = sqlite3.connect(DB_PATH, timeout=30)
     init_tags_table(conn)
 
     tracks = get_untagged_tracks(conn)
     total = len(tracks)
-    print(f"Tracks to tag: {total}")
+    _log.info(f"Tracks to tag: {total}")
 
     if total == 0:
-        print("All tracks already tagged!")
-        conn.close()
+        _log.info("All tracks already tagged!")
         return
 
     tagged = 0
@@ -141,18 +137,24 @@ def main():
         batch_num += 1
 
         try:
-            tag_batch(conn, batch)
+            tag_batch(conn, batch, client)
             tagged += len(batch)
-            print(f"  Batch {batch_num}: {tagged}/{total} tracks tagged")
+            _log.info(f"  Batch {batch_num}: {tagged}/{total} tracks tagged")
             time.sleep(0.5)  # Be polite to the API
         except Exception as e:
-            print(f"  Batch {batch_num} failed: {e}")
+            _log.warning("Batch %s failed (%s)", batch_num, type(e).__name__)
             time.sleep(2)
             continue
 
-    print(f"\nDone. {tagged} tracks tagged.")
-    conn.close()
+    _log.info(f"\nDone. {tagged} tracks tagged.")
+
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("tagger")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

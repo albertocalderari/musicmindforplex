@@ -5,32 +5,28 @@ Reads TPE1 (track artist) from ID3 tags for Various Artists tracks
 and stores real artist in tracks.real_artist field.
 """
 
-import sqlite3
+import logging
 from mutagen.id3 import ID3
 from mutagen.flac import FLAC
 from mutagen.mp4 import MP4
-from plexapi.server import PlexServer
-from config import DB_PATH, PLEX_URL, PLEX_TOKEN
-from musicmind.config_check import check_config
 
-check_config(PLEX_URL=PLEX_URL, PLEX_TOKEN=PLEX_TOKEN)
+
+_log = logging.getLogger(__name__)
+
+
 
 # --- Path translation (Plex host paths -> local paths) -----------------
 # Needed when Plex runs on a different OS/machine than MusicMind
 # (e.g. Plex on Windows + MusicMind in WSL or Docker). Configure
 # PATH_MAP in config.py; longest prefix wins; backslashes converted.
-try:
-    from config import PATH_MAP
-except ImportError:
-    PATH_MAP = {}
 
 
-def translate_path(p):
+def translate_path(p, path_map):
     if not p:
         return p
-    for src in sorted(PATH_MAP, key=len, reverse=True):
+    for src in sorted(path_map, key=len, reverse=True):
         if p.startswith(src):
-            p = PATH_MAP[src] + p[len(src) :]
+            p = path_map[src] + p[len(src) :]
             break
     if "\\" in p:
         p = p.replace("\\", "/")
@@ -40,10 +36,10 @@ def translate_path(p):
 BATCH_SIZE = 100
 
 
-def get_file_path(plex, rating_key):
+def get_file_path(plex, rating_key, path_map):
     try:
         track = plex.fetchItem(int(rating_key))
-        return translate_path(track.media[0].parts[0].file)
+        return translate_path(track.media[0].parts[0].file, path_map)
     except:
         return None
 
@@ -67,12 +63,10 @@ def read_real_artist(path):
     return None
 
 
-def main():
-    print("MusicMind for Plex - Compilation Enrichment")
-    print("=" * 50)
+def run(conn, plex, path_map):
+    _log.info("MusicMind for Plex - Compilation Enrichment")
+    _log.info("=" * 50)
 
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
 
     # Get all compilation tracks not yet enriched
     rows = conn.execute("""
@@ -85,14 +79,14 @@ def main():
     """).fetchall()
 
     total = len(rows)
-    print(f"Compilation tracks to enrich: {total}\n")
+    _log.info(f"Compilation tracks to enrich: {total}\n")
 
     done = 0
     found = 0
     not_found = 0
 
     for rating_key, title, album in rows:
-        path = get_file_path(plex, rating_key)
+        path = get_file_path(plex, rating_key, path_map)
         if not path:
             not_found += 1
             done += 1
@@ -117,25 +111,30 @@ def main():
         done += 1
         if done % BATCH_SIZE == 0:
             conn.commit()
-            print(f"  {done}/{total} processed ({found} artists found)")
+            _log.info(f"  {done}/{total} processed ({found} artists found)")
 
     conn.commit()
-    print(f"\nDone. {done} tracks processed.")
-    print(f"  Real artist found : {found}")
-    print(f"  Not found         : {not_found}")
+    _log.info(f"\nDone. {done} tracks processed.")
+    _log.info(f"  Real artist found : {found}")
+    _log.info(f"  Not found         : {not_found}")
 
     # Show sample results
-    print("\n=== Sample Results ===")
+    _log.info("\n=== Sample Results ===")
     for row in conn.execute("""
         SELECT title, album, real_artist
         FROM tracks
         WHERE real_artist IS NOT NULL
         LIMIT 15
     """):
-        print(f"  {row[2]:25s}  {row[0]} / {row[1]}")
+        _log.info(f"  {row[2]:25s}  {row[0]} / {row[1]}")
 
-    conn.close()
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("enrich_compilations")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

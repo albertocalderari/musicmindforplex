@@ -11,11 +11,12 @@ requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
-    "flask",
+    "cryptography>=46,<49",
     "plexapi",
     "openai",
     "mutagen",
     "requests",
+    "sqlalchemy>=2.0,<2.1",
     "pycountry",
     "reflex>=0.11,<0.12",
     "fastapi>=0.164.0",
@@ -34,14 +35,12 @@ full = [
 
 test = [
     "pytest",
-    "coverage[toml]"
+    "coverage[toml]",
+    "ruff>=0.15,<0.16"
 ]
 
 [tool.setuptools.packages.find]
-include = ["musicmind", "musicmind.*", "musicmind_cli", "musicmind_cli.*", "musicmind_ui", "musicmind_ui.*", "web"]
-
-[tool.setuptools.package-data]
-web = ["templates/*.html", "static/*"]
+include = ["musicmind", "musicmind.*", "musicmind_cli", "musicmind_cli.*", "musicmind_ui", "musicmind_ui.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -49,9 +48,15 @@ pythonpath = ["."]
 
 [tool.coverage.run]
 command_line = "-m pytest"
-source = ["musicmind", "musicmind_cli", "web"]
+source = ["musicmind", "musicmind_cli", "musicmind_ui"]
 branch = true
 
 [tool.coverage.report]
 show_missing = true
 skip_empty = true
+
+[tool.ruff]
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["F811", "F821", "T201"]

@@ -4,11 +4,16 @@ MusicMind for Plex - Playlist Generator
 Generates playlists from natural language prompts + rule flags.
 """
 
-import sqlite3
+import logging
+from musicmind.clients.database import Database
 import argparse
 from plexapi.server import PlexServer
 
-from config import PLEX_URL, PLEX_TOKEN, MUSIC_LIB as MUSIC_LIBRARY, DB_PATH
+from musicmind.clients.integrations import PlexClient
+from musicmind.config import build as build_settings, guard_legacy_database, load_bootstrap
+
+
+_log = logging.getLogger(__name__)
 
 
 def get_tracks(conn, keywords, args):
@@ -67,7 +72,8 @@ def get_tracks(conn, keywords, args):
 
 
 def create_plex_playlist(plex, name, rating_keys):
-    music = plex.library.section(MUSIC_LIBRARY)
+    if name.strip().casefold() == "for you":
+        raise ValueError("For You is reserved for daily recommendations.")
 
     # Fetch track objects from Plex by rating key
     tracks = []
@@ -75,24 +81,33 @@ def create_plex_playlist(plex, name, rating_keys):
         try:
             track = plex.fetchItem(int(rk))
             tracks.append(track)
-        except Exception as e:
-            print(f"  Warning: could not fetch track {rk}: {e}")
+        except Exception as exc:
+            _log.info(f"  Warning: could not fetch track {rk} ({type(exc).__name__}).")
 
     if not tracks:
-        print("No tracks could be fetched from Plex.")
+        _log.info("No tracks could be fetched from Plex.")
         return
 
     # Delete existing playlist with same name if it exists
     for pl in plex.playlists():
         if pl.title == name:
             pl.delete()
-            print(f"  Deleted existing playlist: {name}")
+            _log.info(f"  Deleted existing playlist: {name}")
 
     playlist = plex.createPlaylist(name, items=tracks)
-    print(f"\nPlaylist '{playlist.title}' created in Plex with {len(tracks)} tracks.")
+    _log.info(f"\nPlaylist '{playlist.title}' created in Plex with {len(tracks)} tracks.")
 
 
 def main():
+    bootstrap = load_bootstrap()
+    guard_legacy_database(bootstrap)
+    database = Database(bootstrap.db_path)
+    settings = build_settings(database, bootstrap).runtime_for_existing_database()
+    plex = PlexClient(lambda: settings, PlexServer)
+    return run(database, lambda: plex.server(settings))
+
+
+def run(db: Database, plex_factory):
     parser = argparse.ArgumentParser(
         description="MusicMind for Plex - Playlist Generator"
     )
@@ -113,34 +128,33 @@ def main():
     playlist_name = args.name or args.prompt
     keywords = [w for w in args.prompt.lower().split() if len(w) > 2]
 
-    print(f"MusicMind for Plex - Playlist Generator")
-    print("=" * 40)
-    print(f"Prompt   : {args.prompt}")
-    print(f"Keywords : {keywords}")
-    print(f"Limit    : {args.limit}")
+    _log.info(f"MusicMind for Plex - Playlist Generator")
+    _log.info("=" * 40)
+    _log.info(f"Prompt   : {args.prompt}")
+    _log.info(f"Keywords : {keywords}")
+    _log.info(f"Limit    : {args.limit}")
     if args.unplayed:
-        print(f"Filter   : unplayed only")
+        _log.info(f"Filter   : unplayed only")
     if args.genre:
-        print(f"Filter   : genre = {args.genre}")
+        _log.info(f"Filter   : genre = {args.genre}")
     if args.min_year:
-        print(f"Filter   : year >= {args.min_year}")
+        _log.info(f"Filter   : year >= {args.min_year}")
     if args.max_year:
-        print(f"Filter   : year <= {args.max_year}")
+        _log.info(f"Filter   : year <= {args.max_year}")
     if args.min_plays:
-        print(f"Filter   : min plays = {args.min_plays}")
+        _log.info(f"Filter   : min plays = {args.min_plays}")
     if args.max_plays is not None:
-        print(f"Filter   : max plays = {args.max_plays}")
-    print()
+        _log.info(f"Filter   : max plays = {args.max_plays}")
+    _log.info("")
 
-    conn = sqlite3.connect(DB_PATH)
-    tracks = get_tracks(conn, keywords, args)
-    conn.close()
+    with db.connection() as conn:
+        tracks = get_tracks(conn, keywords, args)
 
     if not tracks:
-        print("No tracks matched. Try different keywords or fewer filters.")
+        _log.info("No tracks matched. Try different keywords or fewer filters.")
         return
 
-    print(f"Matched {len(tracks)} tracks:\n")
+    _log.info(f"Matched {len(tracks)} tracks:\n")
     for i, row in enumerate(tracks, 1):
         (
             rating_key,
@@ -153,19 +167,20 @@ def main():
             user_rating,
             match_score,
         ) = row
-        print(
+        _log.info(
             f"{i:3}. [{match_score} match] {artist} - {title} ({year or '?'}) | plays: {play_count}"
         )
 
     if args.dry_run:
-        print("\n[Dry run — no playlist created]")
+        _log.info("\n[Dry run — no playlist created]")
         return
 
-    print()
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
+    _log.info("")
+    plex = plex_factory()
     rating_keys = [row[0] for row in tracks]
     create_plex_playlist(plex, playlist_name, rating_keys)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

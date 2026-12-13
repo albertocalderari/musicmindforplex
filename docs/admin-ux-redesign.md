@@ -225,7 +225,7 @@ Deliver desktop/mobile screenshots for the page and open menu, a short keyboard/
 
 ## Review validation outcome — 20 November 2026
 
-All six substantive review corrections are accepted. Source checks confirm the current Library job placement, Plex-first rating policy (`musicmind/itunes.py`), dated iTunes observations (`musicmind/listening.py`), collapsed Full sync placement, scan/wait sequence (`web/app.py`), and existing terminal-state fields (`musicmind_ui/jobs.py`). The Library grouping is retained as a documented design constraint; its origin as an earlier user request is reported by the reviewer rather than independently established here.
+All six substantive review corrections are accepted. Source checks confirm the current Library job placement, Plex-first rating policy (`musicmind/application/itunes.py`), dated iTunes observations (`musicmind/application/listening.py`), collapsed Full sync placement, scan/wait sequence (`web/app.py`), and existing terminal-state fields (`musicmind_ui/jobs.py`). The Library grouping is retained as a documented design constraint; its origin as an earlier user request is reported by the reviewer rather than independently established here.
 
 The implementation also confirms the remaining heading, menu, preview checkbox, nested group controls, and file-selection issues. The brief above now incorporates the corrections. Live accessibility observations and the reported absence of the earlier NameError were not independently repeated; responsive layout, visual spacing, contrast, and actual runtime behavior still require verification. No maintenance or data-write actions were executed during validation.
 

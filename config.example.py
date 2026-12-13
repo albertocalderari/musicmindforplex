@@ -1,5 +1,5 @@
-# MusicMind for Plex - Configuration
-# Copy this file to config.py and fill in your values.
+# Legacy import example. For new setups, use the Settings page.
+# Import once with musicmind settings import --legacy-file config.py.
 # Never commit config.py to git — it contains your credentials.
 
 import os
@@ -12,7 +12,7 @@ DB_PATH = os.path.join(BASE_DIR, "musicmind.db")
 
 # Plex
 PLEX_URL = "http://YOUR_NAS_IP:32400"  # e.g. http://10.0.0.251:32400
-PLEX_TOKEN = "YOUR_PLEX_TOKEN"  # run: python3.12 auth.py --write (legacy name; also available as make_plex_token.py)
+PLEX_TOKEN = "YOUR_PLEX_TOKEN"  # run: python3.14 -m musicmind.plex.auth --write
 MUSIC_LIB = "Music"  # your Plex music library name
 
 # OpenAI

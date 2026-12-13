@@ -7,9 +7,8 @@ First run: pulls everything (~111K scrobbles, 10-15 min)
 Subsequent runs: only pulls new scrobbles since last sync.
 """
 
-import sqlite3
+import logging
 import fcntl
-import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,10 +16,8 @@ import json
 import time
 import sys
 from datetime import datetime
-from config import DB_PATH, LASTFM_KEY, LASTFM_USER
+from functools import partial
 
-API_KEY = LASTFM_KEY
-USERNAME = LASTFM_USER
 API_BASE = "https://ws.audioscrobbler.com/2.0/"
 
 REMATCH_INTERVAL_SECONDS = 24 * 3600  # full unmatched-backlog rescan
@@ -65,11 +62,11 @@ def init_tables(conn):
         )
     """)
     conn.commit()
-    print("Tables ready.\n")
+    _log.info("Tables ready.\n")
 
 
-def api_call(params):
-    params["api_key"] = API_KEY
+def api_call(api_key, params):
+    params = {**params, "api_key": api_key}
     params["format"] = "json"
     query = "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in params.items())
     url = f"{API_BASE}?{query}"
@@ -85,7 +82,7 @@ def api_call(params):
                     error = None
             code = error.get("error") if isinstance(error, dict) else None
             if code == 33:
-                print(
+                _log.info(
                     f"  Last.fm HTTP {exc.code} (error 33): "
                     "The API key owner needs an active Last.fm Pro subscription."
                 )
@@ -95,7 +92,7 @@ def api_call(params):
                 detail += f" (Last.fm error {code})"
         except (OSError, ValueError) as exc:
             detail = type(exc).__name__
-        print(f"  API error (attempt {attempt + 1}): {detail}")
+        _log.info(f"  API error (attempt {attempt + 1}): {detail}")
         if attempt < 2:
             time.sleep(2)
     return None
@@ -129,6 +126,10 @@ def set_last_sync(conn, ts):
 
 
 import re
+
+
+_log = logging.getLogger(__name__)
+
 
 
 def normalize_title(title):
@@ -268,7 +269,7 @@ def rematch_unmatched_scrobbles(conn, force=False):
         and (time.time() - last_rematch) < REMATCH_INTERVAL_SECONDS
     ):
         hours_left = (REMATCH_INTERVAL_SECONDS - (time.time() - last_rematch)) / 3600
-        print(
+        _log.info(
             f"  Skipping full rematch — last ran {(time.time() - last_rematch) / 3600:.1f}h ago, "
             f"next due in {hours_left:.1f}h (use --rematch to force it now)."
         )
@@ -286,7 +287,7 @@ def rematch_unmatched_scrobbles(conn, force=False):
         # (confirmed via ps aux CPU time climbing). Only print progress
         # for a genuinely large backlog -- routine ongoing syncs should
         # stay quiet, matching the function's normal cheap/fast case.
-        print(
+        _log.info(
             f"  Checking {total_pairs} previously-unmatched tracks against the current library..."
         )
 
@@ -294,7 +295,7 @@ def rematch_unmatched_scrobbles(conn, force=False):
     rows_updated = 0
     for i, (artist, title) in enumerate(distinct_unmatched, 1):
         if total_pairs > 200 and i % 500 == 0:
-            print(f"    {i}/{total_pairs} checked ({pairs_rematched} rematched so far)")
+            _log.info(f"    {i}/{total_pairs} checked ({pairs_rematched} rematched so far)")
         rk = match_track(conn, artist, title)
         if rk:
             cursor = conn.execute(
@@ -312,17 +313,16 @@ def rematch_unmatched_scrobbles(conn, force=False):
     return pairs_rematched, rows_updated, len(distinct_unmatched)
 
 
-def sync_scrobbles(conn):
-    import urllib.parse
+def sync_scrobbles(conn, fetch, username):
 
     last_sync = get_last_sync(conn)
     if last_sync:
-        print(
+        _log.info(
             f"Last sync: {datetime.fromtimestamp(last_sync).strftime('%Y-%m-%d %H:%M')}"
         )
-        print("Pulling new scrobbles since last sync...\n")
+        _log.info("Pulling new scrobbles since last sync...\n")
     else:
-        print("First run — pulling full scrobble history (~111K scrobbles)...\n")
+        _log.info("First run — pulling full scrobble history (~111K scrobbles)...\n")
 
     page = 1
     total_pages = 1
@@ -333,7 +333,7 @@ def sync_scrobbles(conn):
     while page <= total_pages:
         params = {
             "method": "user.getrecenttracks",
-            "user": USERNAME,
+            "user": username,
             "limit": 200,
             "page": page,
             "extended": 0,
@@ -341,7 +341,7 @@ def sync_scrobbles(conn):
         if last_sync:
             params["from"] = last_sync + 1
 
-        data = api_call(params)
+        data = fetch(params)
         if not data or "recenttracks" not in data:
             raise RuntimeError(f"Last.fm scrobble page {page} failed; cursor unchanged.")
 
@@ -350,7 +350,7 @@ def sync_scrobbles(conn):
         total_pages = int(attr["totalPages"])
 
         if page == 1:
-            print(
+            _log.info(
                 f"Total pages: {total_pages} ({int(attr.get('total', 0))} scrobbles)\n"
             )
 
@@ -385,7 +385,7 @@ def sync_scrobbles(conn):
         conn.commit()
 
         if page % 50 == 0 or page == total_pages:
-            print(
+            _log.info(
                 f"  Page {page}/{total_pages} — {inserted} scrobbles inserted ({matched} matched)"
             )
 
@@ -395,14 +395,13 @@ def sync_scrobbles(conn):
     if newest_ts:
         set_last_sync(conn, newest_ts)
 
-    print(f"\nScrobbles done. {inserted} inserted, {matched} matched to local tracks.")
+    _log.info(f"\nScrobbles done. {inserted} inserted, {matched} matched to local tracks.")
     return inserted, matched
 
 
-def sync_loved(conn):
-    import urllib.parse
+def sync_loved(conn, fetch, username):
 
-    print("\nPulling loved tracks...")
+    _log.info("\nPulling loved tracks...")
 
     # Fetch every page before replacing the saved loved tracks.
     rows = []
@@ -412,10 +411,10 @@ def sync_loved(conn):
     matched = 0
 
     while page <= total_pages:
-        data = api_call(
+        data = fetch(
             {
                 "method": "user.getlovedtracks",
-                "user": USERNAME,
+                "user": username,
                 "limit": 200,
                 "page": page,
             }
@@ -446,12 +445,12 @@ def sync_loved(conn):
         conn.execute("DELETE FROM lastfm_loved")
         conn.executemany("""INSERT INTO lastfm_loved (timestamp, artist, title, rating_key, matched)
             VALUES (?, ?, ?, ?, ?)""", rows)
-    print(f"Loved tracks done. {inserted} pulled, {matched} matched to local tracks.")
+    _log.info(f"Loved tracks done. {inserted} pulled, {matched} matched to local tracks.")
     return inserted, matched
 
 
 def update_play_counts(conn):
-    print("\nUpdating play counts from scrobble history...")
+    _log.info("\nUpdating play counts from scrobble history...")
     conn.execute("""
         UPDATE tracks
         SET play_count = (
@@ -460,17 +459,17 @@ def update_play_counts(conn):
         )
         WHERE rating_key IN (SELECT DISTINCT rating_key FROM lastfm_scrobbles WHERE rating_key IS NOT NULL)
     """)
-    from musicmind.itunes import apply_history
+    from musicmind.application.itunes import apply_history
     apply_history(conn)
     conn.commit()
     updated = conn.execute(
         "SELECT COUNT(*) FROM tracks WHERE play_count > 0"
     ).fetchone()[0]
-    print(f"Updated play counts for {updated} tracks.")
+    _log.info(f"Updated play counts for {updated} tracks.")
 
 
 def update_loved_ratings(conn):
-    print("\nFilling unrated loved tracks with a 5-star rating...")
+    _log.info("\nFilling unrated loved tracks with a 5-star rating...")
     conn.execute("""
         UPDATE tracks
         SET user_rating = 10
@@ -483,37 +482,11 @@ def update_loved_ratings(conn):
     updated = conn.execute(
         "SELECT COUNT(*) FROM tracks WHERE user_rating = 10"
     ).fetchone()[0]
-    print(f"Set 5-star rating for {updated} loved tracks.")
-
-
-LOCK_FILE = str(DB_PATH) + ".lastfm.lock"
-_lock_state = threading.local()
-
-
-def acquire_lock():
-    """Coordinate scheduled threads, manual syncs and Full Sync atomically."""
-    if getattr(_lock_state, "handle", None) is not None:
-        return False
-    handle = open(LOCK_FILE, "a")
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return False
-    _lock_state.handle = handle
-    return True
-
-
-def release_lock():
-    handle = getattr(_lock_state, "handle", None)
-    if handle is not None:
-        handle.close()  # Closing releases the OS lock, including after a crash.
-        _lock_state.handle = None
-    # Keep the lock inode: unlinking would let another process bypass a holder.
+    _log.info(f"Set 5-star rating for {updated} loved tracks.")
 
 
 def print_stats(conn):
-    print("\n=== Last.fm Sync Stats ===")
+    _log.info("\n=== Last.fm Sync Stats ===")
 
     total_scrobbles = conn.execute("SELECT COUNT(*) FROM lastfm_scrobbles").fetchone()[
         0
@@ -521,12 +494,12 @@ def print_stats(conn):
     matched_scrobbles = conn.execute(
         "SELECT COUNT(*) FROM lastfm_scrobbles WHERE matched=1"
     ).fetchone()[0]
-    print(f"Total scrobbles : {total_scrobbles}")
-    print(
+    _log.info(f"Total scrobbles : {total_scrobbles}")
+    _log.info(
         f"Matched         : {matched_scrobbles} ({matched_scrobbles * 100 // total_scrobbles if total_scrobbles else 0}%)"
     )
 
-    print("\nTop 10 most played:")
+    _log.info("\nTop 10 most played:")
     for row in conn.execute("""
         SELECT artist, title, COUNT(*) as plays
         FROM lastfm_scrobbles
@@ -534,84 +507,84 @@ def print_stats(conn):
         ORDER BY plays DESC
         LIMIT 10
     """):
-        print(f"  {row[2]:4d}x  {row[0]} - {row[1]}")
+        _log.info(f"  {row[2]:4d}x  {row[0]} - {row[1]}")
 
-    print("\nListening by year:")
+    _log.info("\nListening by year:")
     for row in conn.execute("""
         SELECT strftime('%Y', datetime(timestamp, 'unixepoch')) as year, COUNT(*) as plays
         FROM lastfm_scrobbles
         GROUP BY year
         ORDER BY year
     """):
-        print(f"  {row[0]}  {row[1]:6d} plays")
+        _log.info(f"  {row[0]}  {row[1]:6d} plays")
 
 
-def run_sync(*, force_rematch=False, scheduled=False):
-    """Run directly in the caller's process; scheduled calls coalesce by hour."""
-    print("MusicMind for Plex - Last.fm Sync")
-    print("=" * 40)
-
-    if not LASTFM_KEY or not LASTFM_USER:
-        print("Last.fm credentials not set in config.py — skipping.")
-        print("(This is optional. Set LASTFM_KEY and LASTFM_USER to enable.)")
+def execute_sync(db, api_key, username, *, force_rematch=False, scheduled=False):
+    """Keep the incremental checkpoint and per-database offline lock."""
+    _log.info("MusicMind for Plex - Last.fm Sync")
+    _log.info("=" * 40)
+    if not api_key or not username:
+        _log.info("Last.fm credentials are unset. Skipping sync.")
         return "disabled"
 
-    # Lock: prevents a manually-started run from colliding with Full
-    # Sync's own internal sync.py step (found real, July 2026
-    # -- exactly this collision crashed a third, unrelated script,
-    # mb_enrich_artists.py, that ran right after in the same Full
-    # Sync pipeline while a manual run was still active).
-    if not acquire_lock():
-        print("❌ Another Last.fm sync is already in progress.")
-        return "busy"
+    with open(str(db.path) + ".lastfm.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            _log.info("Another Last.fm sync is already in progress.")
+            return "busy"
+        with db.connection() as conn:
+            return _sync(conn, partial(api_call, api_key), username, scheduled, force_rematch)
 
-    conn = None
-    try:
-        conn = sqlite3.connect(DB_PATH, timeout=30)
-        init_tables(conn)
-        completed = conn.execute("SELECT value FROM lastfm_meta WHERE key='last_completed_sync'").fetchone()
-        if scheduled and completed and float(completed[0]) >= int(time.time() // 3600) * 3600:
-            return "completed"
-        sync_scrobbles(conn)
-        sync_loved(conn)
 
-        # Runs automatically every sync now, not just as a one-off
-        # manual fix -- found real (July 2026): sync_scrobbles() only
-        # ever attempts each scrobble ONCE, at the moment it's first
-        # synced. A scrobble stays permanently "unmatched" forever if
-        # the track gets added to the library later, unless something
-        # re-attempts it. Throttled to once per day (see
-        # rematch_unmatched_scrobbles) so routine syncs stay fast --
-        # pass --rematch to force a full recheck right now regardless.
-        print(
-            "\nRe-checking previously unmatched scrobbles against the current library..."
-        )
-        pairs_rematched, rows_updated, pairs_checked = rematch_unmatched_scrobbles(
-            conn, force=force_rematch
-        )
-        if pairs_checked:
-            print(
-                f"Rematched {rows_updated} scrobbles ({pairs_rematched} distinct tracks) "
-                f"out of {pairs_checked} previously-unmatched tracks checked."
-            )
-
-        update_play_counts(conn)
-        update_loved_ratings(conn)
-        conn.execute("INSERT OR REPLACE INTO lastfm_meta(key,value) VALUES ('last_completed_sync',?)",
-                     (str(time.time()),))
-        conn.commit()
-        print_stats(conn)
-        print("\nDone.")
+def _sync(conn, fetch, username, scheduled, force_rematch):
+    init_tables(conn)
+    completed = conn.execute("SELECT value FROM lastfm_meta WHERE key='last_completed_sync'").fetchone()
+    if scheduled and completed and float(completed[0]) >= int(time.time() // 3600) * 3600:
         return "completed"
-    finally:
-        if conn is not None:
-            conn.close()
-        release_lock()
+    sync_scrobbles(conn, fetch, username)
+    sync_loved(conn, fetch, username)
+
+    # Runs automatically every sync now, not just as a one-off
+    # manual fix -- found real (July 2026): sync_scrobbles() only
+    # ever attempts each scrobble ONCE, at the moment it's first
+    # synced. A scrobble stays permanently "unmatched" forever if
+    # the track gets added to the library later, unless something
+    # re-attempts it. Throttled to once per day (see
+    # rematch_unmatched_scrobbles) so routine syncs stay fast --
+    # pass --rematch to force a full recheck right now regardless.
+    _log.info(
+        "\nRe-checking previously unmatched scrobbles against the current library..."
+    )
+    pairs_rematched, rows_updated, pairs_checked = rematch_unmatched_scrobbles(
+        conn, force=force_rematch
+    )
+    if pairs_checked:
+        _log.info(
+            f"Rematched {rows_updated} scrobbles ({pairs_rematched} distinct tracks) "
+            f"out of {pairs_checked} previously-unmatched tracks checked."
+        )
+
+    update_play_counts(conn)
+    update_loved_ratings(conn)
+    conn.execute("INSERT OR REPLACE INTO lastfm_meta(key,value) VALUES ('last_completed_sync',?)",
+                 (str(time.time()),))
+    conn.commit()
+    print_stats(conn)
+    _log.info("\nDone.")
+    return "completed"
 
 
 def main():
-    return run_sync(force_rematch="--rematch" in sys.argv)
+    from musicmind.config import load_bootstrap
+    from musicmind.job_runtime import build_runtime
+
+    db, settings = build_runtime(load_bootstrap())
+    current = settings.runtime()
+    return execute_sync(db, current.LASTFM_KEY, current.LASTFM_USER,
+                        force_rematch="--rematch" in sys.argv)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

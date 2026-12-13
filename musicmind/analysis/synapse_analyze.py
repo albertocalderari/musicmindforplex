@@ -22,6 +22,7 @@ namespace-package-looking error, check:
     sudo chmod -R u+rX /path/to/site-packages/PACKAGE
 """
 
+import logging
 import sys
 import os
 
@@ -33,29 +34,18 @@ import sqlite3
 import time
 from collections import Counter
 from datetime import datetime
-from plexapi.server import PlexServer
-from config import PLEX_URL, PLEX_TOKEN, MUSIC_LIB, DB_PATH
-from musicmind.config_check import check_config
-from musicmind.paths import MODELS_DIR, PROJECT_ROOT
-
-check_config(PLEX_URL=PLEX_URL, PLEX_TOKEN=PLEX_TOKEN)
-
-# --- Path translation (Plex host paths -> local paths) -----------------
-# Needed when Plex runs on a different OS/machine than MusicMind
-# (e.g. Plex on Windows + MusicMind in WSL or Docker). Configure
-# PATH_MAP in config.py; longest prefix wins; backslashes converted.
-try:
-    from config import PATH_MAP
-except ImportError:
-    PATH_MAP = {}
+from musicmind.paths import MODELS_DIR
 
 
-def translate_path(p):
+_log = logging.getLogger(__name__)
+
+
+def translate_path(p, path_map):
     if not p:
         return p
-    for src in sorted(PATH_MAP, key=len, reverse=True):
+    for src in sorted(path_map, key=len, reverse=True):
         if p.startswith(src):
-            p = PATH_MAP[src] + p[len(src) :]
+            p = path_map[src] + p[len(src) :]
             break
     if "\\" in p:
         p = p.replace("\\", "/")
@@ -236,36 +226,36 @@ def init_table(conn):
     conn.commit()
 
 
-def get_plex_tracks(plex):
+def get_plex_tracks(plex, library_name, path_map):
     """Yields (rating_key, file_path) for every track with a real file."""
-    music = plex.library.section(MUSIC_LIB)
+    music = plex.library.section(library_name)
     for artist in music.searchArtists():
         for album in artist.albums():
             for track in album.tracks():
                 for media in track.media:
                     for part in media.parts:
                         if part.file:
-                            yield str(track.ratingKey), translate_path(part.file)
+                            yield str(track.ratingKey), translate_path(part.file, path_map)
 
 
-def count_formats(plex):
-    print("Walking library to count file formats...\n")
+def count_formats(plex, library_name, path_map):
+    _log.info("Walking library to count file formats...\n")
     formats = Counter()
     total = 0
-    for rating_key, filepath in get_plex_tracks(plex):
+    for rating_key, filepath in get_plex_tracks(plex, library_name, path_map):
         ext = filepath.lower().rsplit(".", 1)[-1] if "." in filepath else "unknown"
         formats[ext] += 1
         total += 1
         if total % 2000 == 0:
-            print(f"  {total} files counted...")
+            _log.info(f"  {total} files counted...")
 
-    print(f"\n{'=' * 40}")
-    print(f"Total files: {total}")
-    print(f"{'=' * 40}")
+    _log.info(f"\n{'=' * 40}")
+    _log.info(f"Total files: {total}")
+    _log.info(f"{'=' * 40}")
     for fmt, n in formats.most_common():
         pct = (n / total) * 100 if total else 0
-        print(f"  {fmt}: {n} ({pct:.1f}%)")
-    print()
+        _log.info(f"  {fmt}: {n} ({pct:.1f}%)")
+    _log.info("")
     return formats, total
 
 
@@ -469,12 +459,12 @@ def analyze_one(
         return worker.analyze(filepath, needs_synapse, needs_vi, timeout)
 
 
-def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
-    print("Running live estimate — analyzing real sample tracks on this hardware...\n")
+def estimate(plex, library_name, path_map, samples_per_format=2, max_candidates_per_format=8):
+    _log.info("Running live estimate — analyzing real sample tracks on this hardware...\n")
 
-    formats, total_files = count_formats(plex)
+    formats, total_files = count_formats(plex, library_name, path_map)
     if total_files == 0:
-        print("No files found. Cannot estimate.")
+        _log.info("No files found. Cannot estimate.")
         return
 
     # Collect several CANDIDATE files per top format, not just one —
@@ -482,7 +472,7 @@ def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
     top_formats = [f for f, _ in formats.most_common(3)]
     candidates = {f: [] for f in top_formats}
 
-    for rating_key, filepath in get_plex_tracks(plex):
+    for rating_key, filepath in get_plex_tracks(plex, library_name, path_map):
         ext = filepath.lower().rsplit(".", 1)[-1] if "." in filepath else "unknown"
         if ext in candidates and len(candidates[ext]) < max_candidates_per_format:
             candidates[ext].append(filepath)
@@ -490,14 +480,14 @@ def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
             break
 
     if not any(candidates.values()):
-        print("Could not find sample files to time. Cannot estimate.")
+        _log.info("Could not find sample files to time. Cannot estimate.")
         return
 
     format_timings = {}
     with AnalysisWorker() as worker:
         for ext, filepaths in candidates.items():
             successes = 0
-            print(f"Timing {ext} samples...")
+            _log.info(f"Timing {ext} samples...")
             for filepath in filepaths:
                 if successes >= samples_per_format:
                     break
@@ -510,20 +500,20 @@ def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
                 status, payload = result["synapse"]
                 if status == "ok":
                     format_timings.setdefault(ext, []).append(elapsed)
-                    print(f"  {ext}: {elapsed:.1f}s  ({os.path.basename(filepath)})")
+                    _log.info(f"  {ext}: {elapsed:.1f}s  ({os.path.basename(filepath)})")
                     successes += 1
                 else:
-                    print(
+                    _log.info(
                         f"  {ext}: FAILED ({os.path.basename(filepath)}) — {payload} — retrying with another file..."
                     )
             if successes == 0:
-                print(
+                _log.info(
                     f"  {ext}: all {len(filepaths)} candidate samples failed — no timing available for this format"
                 )
-            print()
+            _log.info("")
 
     if not format_timings:
-        print("All sample analyses failed for every format. Cannot estimate.")
+        _log.info("All sample analyses failed for every format. Cannot estimate.")
         return
 
     # Weighted average based on actual format distribution in the library
@@ -540,26 +530,26 @@ def estimate(plex, samples_per_format=2, max_candidates_per_format=8):
     hours = weighted_total_seconds / 3600
     days = hours / 24
 
-    print(f"{'=' * 40}")
-    print("ESTIMATE (based on live timing on THIS hardware)")
-    print(f"{'=' * 40}")
+    _log.info(f"{'=' * 40}")
+    _log.info("ESTIMATE (based on live timing on THIS hardware)")
+    _log.info(f"{'=' * 40}")
     for fmt, avg in avg_per_format.items():
         n = len(format_timings[fmt])
-        print(
+        _log.info(
             f"  {fmt}: ~{avg:.1f}s/track (measured, {n} sample{'s' if n != 1 else ''})"
         )
     unmeasured = [f for f in formats if f not in avg_per_format]
     if unmeasured:
-        print(
+        _log.info(
             f"  (using fallback average for: {', '.join(unmeasured)} — no successful sample)"
         )
-    print(f"\nTotal files to analyze: {total_files}")
-    print(f"Estimated total time: {hours:.1f} hours (~{days:.1f} days)")
-    print("This is a one-time job. Safe to run in the background, resumable.")
-    print(f"{'=' * 40}\n")
+    _log.info(f"\nTotal files to analyze: {total_files}")
+    _log.info(f"Estimated total time: {hours:.1f} hours (~{days:.1f} days)")
+    _log.info("This is a one-time job. Safe to run in the background, resumable.")
+    _log.info(f"{'=' * 40}\n")
 
 
-def get_unanalyzed_tracks(conn, plex, limit=None, *, vi_available=None):
+def get_unanalyzed_tracks(conn, plex, library_name, path_map, limit=None, *, vi_available=None):
     """
     Returns tracks needing EITHER Synapse or VI (or both) -- most
     tracks need both together in the common case, but resuming a
@@ -607,7 +597,7 @@ def get_unanalyzed_tracks(conn, plex, limit=None, *, vi_available=None):
     }
 
     to_process = []
-    for rating_key, filepath in get_plex_tracks(plex):
+    for rating_key, filepath in get_plex_tracks(plex, library_name, path_map):
         needs_synapse = rating_key not in synapse_skip
         needs_vi = vi_available and rating_key not in already_vi_done
         if not needs_synapse and not needs_vi:
@@ -658,21 +648,21 @@ def _write_with_retry(conn, sql, params, max_attempts=5, base_delay=0.5):
     return False
 
 
-def run_analysis(conn, plex, limit=None):
-    print("MusicMind for Plex - Synapse + VI Audio Analysis")
-    print("=" * 40)
-    print(f"Analyzing up to the first {MAX_ANALYSIS_AUDIO_SECONDS // 60} minutes of each track.")
+def run_analysis(conn, plex, library_name, path_map, limit=None):
+    _log.info("MusicMind for Plex - Synapse + VI Audio Analysis")
+    _log.info("=" * 40)
+    _log.info(f"Analyzing up to the first {MAX_ANALYSIS_AUDIO_SECONDS // 60} minutes of each track.")
 
     vi_available = vi_model_available()
     if vi_available:
-        print("VI (voice/instrumental): model and TensorFlow-enabled Essentia found — running alongside Synapse\n")
+        _log.info("VI (voice/instrumental): model and TensorFlow-enabled Essentia found — running alongside Synapse\n")
     elif not os.path.exists(VI_MODEL):
-        print("VI (voice/instrumental) model: not found — Synapse only (see models/ in the repo README to enable VI)\n")
+        _log.info("VI (voice/instrumental) model: not found — Synapse only (see models/ in the repo README to enable VI)\n")
     else:
-        print("VI (voice/instrumental): model found, but Essentia TensorFlow support is missing — run uv sync --extra full\n")
+        _log.info("VI (voice/instrumental): model found, but Essentia TensorFlow support is missing — run uv sync --extra full\n")
 
     if limit:
-        print(f"LIMITED RUN — processing at most {limit} tracks\n")
+        _log.info(f"LIMITED RUN — processing at most {limit} tracks\n")
 
     if limit is None:
         # A fresh full run retries failures while retaining successful analysis.
@@ -681,14 +671,14 @@ def run_analysis(conn, plex, limit=None):
         if vi_available:
             vi_errors_cleared = conn.execute("DELETE FROM vi_results WHERE verdict = 'ERROR'").rowcount
         conn.commit()
-        print(f"Cleared {synapse_errors_cleared} Synapse and {vi_errors_cleared} VI errors for retry.\n")
+        _log.info(f"Cleared {synapse_errors_cleared} Synapse and {vi_errors_cleared} VI errors for retry.\n")
 
-    tracks = get_unanalyzed_tracks(conn, plex, limit=limit, vi_available=vi_available)
+    tracks = get_unanalyzed_tracks(conn, plex, library_name, path_map, limit=limit, vi_available=vi_available)
     total = len(tracks)
-    print(f"Tracks to analyze: {total}\n")
+    _log.info(f"Tracks to analyze: {total}\n")
 
     if total == 0:
-        print("All tracks already analyzed!")
+        _log.info("All tracks already analyzed!")
         return
 
     with AnalysisWorker() as worker:
@@ -727,7 +717,7 @@ def _run_analysis_tracks(conn, tracks, vi_available, worker):
             status, payload = result["synapse"]
             if status == "error":
                 synapse_failed += 1
-                print(f"  ⚠️ Synapse failed: {os.path.basename(filepath)} — {payload}")
+                _log.info(f"  ⚠️ Synapse failed: {os.path.basename(filepath)} — {payload}")
                 _write_with_retry(
                     conn,
                     """
@@ -759,7 +749,7 @@ def _run_analysis_tracks(conn, tracks, vi_available, worker):
                     synapse_done += 1
                 else:
                     synapse_failed += 1
-                    print(
+                    _log.info(
                         f"  ⚠️ Synapse write failed after retries: {os.path.basename(filepath)} — database still locked"
                     )
                     _write_with_retry(
@@ -813,7 +803,7 @@ def _run_analysis_tracks(conn, tracks, vi_available, worker):
             else:
                 err = str(payload)[:300]
                 vi_failed += 1
-                print(f"  ⚠️ VI failed: {os.path.basename(filepath)} — {err}")
+                _log.info(f"  ⚠️ VI failed: {os.path.basename(filepath)} — {err}")
 
             _write_with_retry(
                 conn,
@@ -852,12 +842,12 @@ def _run_analysis_tracks(conn, tracks, vi_available, worker):
             avg = elapsed / processed
             remaining = total - processed
             eta_hours = (avg * remaining) / 3600
-            print(
+            _log.info(
                 f"  {processed}/{total} processed (synapse: {synapse_done} ok/{synapse_failed} failed, "
                 f"vi: {vi_done} ok/{vi_failed} failed) — ETA: {eta_hours:.1f}h remaining"
             )
 
-    print(
+    _log.info(
         f"\nDone. Synapse: {synapse_done} analyzed, {synapse_failed} failed."
         + (
             f" VI: {vi_done} analyzed, {vi_failed} failed."
@@ -865,107 +855,24 @@ def _run_analysis_tracks(conn, tracks, vi_available, worker):
             else " VI: skipped (model not installed)."
         )
     )
-    print(f"Database: {DB_PATH}")
 
-
-LOCK_FILE = str(PROJECT_ROOT / "synapse.lock")
-
-
-def is_synapse_process_alive(pid):
-    """
-    Checks whether `pid` is genuinely still a running synapse_analyze.py
-    process — not just whether SOME process exists at that PID number.
-
-    Uses /proc/<pid> existence rather than os.kill(pid, 0), because the
-    latter raises PermissionError (a subclass of OSError) when the
-    target process is owned by a different user (e.g. started via
-    `sudo` as root, while this check runs as a regular user via the
-    web app) — which was previously being silently treated the same
-    as "process doesn't exist," incorrectly allowing a second run to
-    start alongside a genuinely still-active one.
-
-    Also verifies the process's actual command line still mentions
-    synapse_analyze.py — protects against a stale lock file pointing
-    at a PID that has since been reassigned by the OS to a completely
-    unrelated process, which would otherwise be misreported as "still
-    running."
-    """
-    try:
-        pid = int(pid)
-    except (ValueError, TypeError):
-        return False
-
-    proc_dir = f"/proc/{pid}"
-    if not os.path.exists(proc_dir):
-        return False
-
-    try:
-        with open(f"{proc_dir}/cmdline", "rb") as f:
-            cmdline = f.read().decode("utf-8", errors="ignore")
-        return "musicmind.analysis.synapse_analyze" in cmdline
-    except (OSError, IOError):
-        # Process existed a moment ago but is gone now (race condition) —
-        # treat as not alive.
-        return False
-
-
-def acquire_lock():
-    """Prevents two real analysis runs from executing simultaneously.
-    Returns True if lock acquired, False if another run is genuinely
-    still active."""
-    if os.path.exists(LOCK_FILE):
-        with open(LOCK_FILE) as f:
-            old_pid = f.read().strip()
-        if is_synapse_process_alive(old_pid):
-            return False  # still alive — genuine conflict
-        # stale lock, process is gone (or was never really Synapse) — safe to overwrite
-
-    with open(LOCK_FILE, "w") as f:
-        f.write(str(os.getpid()))
-    return True
-
-
-def release_lock():
-    if os.path.exists(LOCK_FILE):
-        os.remove(LOCK_FILE)
+def run(conn, plex, library_name, path_map, *, count_mode=False, estimate_mode=False, limit=None):
+    _log.info(f"Connected to Plex: {plex.friendlyName}")
+    init_table(conn)
+    if count_mode:
+        count_formats(plex, library_name, path_map)
+    elif estimate_mode:
+        estimate(plex, library_name, path_map)
+    else:
+        run_analysis(conn, plex, library_name, path_map, limit=limit)
 
 
 def main():
-    count_mode = "--count" in sys.argv
-    estimate_mode = "--estimate" in sys.argv
-    limit = None
-    if "--limit" in sys.argv:
-        idx = sys.argv.index("--limit")
-        if idx + 1 < len(sys.argv):
-            limit = int(sys.argv[idx + 1])
+    from musicmind.job_runtime import run_local
 
-    print("Connecting to Plex...")
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
-    print(f"Connected to: {plex.friendlyName}\n")
-
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    init_table(conn)
-
-    if count_mode:
-        count_formats(plex)
-    elif estimate_mode:
-        estimate(plex)
-    else:
-        # Real analysis run — writes to the database. Lock to prevent
-        # two simultaneous runs (e.g. one started via terminal, one via
-        # the web UI) from duplicating work and competing for CPU.
-        if not acquire_lock():
-            print("❌ Another Synapse analysis run is already in progress.")
-            print("   Check with: ps aux | grep synapse_analyze")
-            conn.close()
-            sys.exit(1)
-        try:
-            run_analysis(conn, plex, limit=limit)
-        finally:
-            release_lock()
-
-    conn.close()
+    return run_local("synapse", argv=sys.argv[1:])
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

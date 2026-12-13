@@ -89,7 +89,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --extra "$VARIANT"
 
 # Build the Reflex frontend while no credentials are present. At runtime the
-# entrypoint writes config.py before starting the single-port ASGI server.
+# entrypoint seeds the database settings before starting the single-port ASGI server.
 ARG BUILD_VERSION=development
 ARG BUILD_REVISION=unknown
 ENV MUSICMIND_BUILD_VERSION=${BUILD_VERSION}
@@ -105,9 +105,8 @@ RUN chmod +x bin/fpcalc docker-entrypoint.sh
 
 # Real, separate volumes for anything that must survive a container
 # rebuild: the database, logs, and (full variant only) the
-# downloaded VI model. Config is handled via environment variables
-# by docker-entrypoint.sh, not a volume, unless the user explicitly
-# mounts their own config.py (supported, see docker-compose.yml).
+# downloaded VI model. Back up the settings key separately
+# when it is mounted outside the data volume.
 VOLUME ["/app/data", "/app/models"]
 
 EXPOSE 8787

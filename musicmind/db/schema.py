@@ -1,4 +1,10 @@
+
 """Create and upgrade MusicMind's local SQLite schema."""
+
+import logging
+
+
+_log = logging.getLogger(__name__)
 
 
 def init_all(conn, db_path=None):
@@ -120,11 +126,17 @@ def init_all(conn, db_path=None):
     except Exception:
         pass  # column already exists
     _init_pipeline_tables(conn)
-    from musicmind.for_you import init_table as init_for_you
+    from musicmind.clients.database.history import init_daily, init_plex_history
 
-    init_for_you(conn)
+    from musicmind.clients.database.jobs import init_schema as init_jobs
+    from musicmind.clients.database.settings import init_settings_schema
+
+    init_daily(conn)
+    init_jobs(conn)
+    init_settings_schema(conn)
+    init_plex_history(conn)
     conn.commit()
-    print(f"Database ready: {db_path or 'MusicMind database'}\n")
+    _log.info(f"Database ready: {db_path or 'MusicMind database'}\n")
 
 
 def _init_pipeline_tables(conn):

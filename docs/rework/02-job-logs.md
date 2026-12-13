@@ -1,0 +1,29 @@
+# 02 · Store job status and output in SQLite
+
+**Depends on** [01 · Database](01-database.md). **Provides** the persistence and log reader used by [03 · Kubernetes jobs](03-kubernetes.md).
+
+## Present behavior
+
+Reflex reads per-job PID JSON and output from `job_logs/`. Full Sync writes `fullsync_live.log` and separate progress JSON. Compatibility routes in `web/app.py` also maintain their own process state and output streams. Restarts, multiple web workers, and pods on different filesystems make these paths disagree. The existing Query Logs page reads `query_log`, which has its own purpose and retention.
+
+## Work
+
+1. Extend `musicmind/db/schema.py` with an additive, idempotent migration. Add a run record keyed by execution ID with job type, trigger, status, lifecycle times, exit code, and current progress. Leave space for the Kubernetes identity and cancellation state defined in [03](03-kubernetes.md). Add log events with run ID, durable increasing cursor, UTC time, channel or severity, optional stage, and sanitized text. Index event time for retention and run ID plus cursor for tails. Keep run metadata, progress, scheduling claims, and active locks out of log retention.
+2. Implement persistence in `musicmind/clients/database/` using the shared database client's `connection()` context manager. Dependent application code receives the DB client explicitly and uses a bounded append, latest tail, and cursor-based read by run ID. Every logical log read, append, or batch append must prune **all** events older than its operation time minus seven days using a strict `<` cutoff. Use the same transaction for pruning and the requested operation, commit pruning even when a read returns zero rows, and inject a clock in tests. Apply this to every worker, UI, compatibility, or CLI job-log entry point. Keep transactions short and bound result size. A first page selects the latest records and returns them in display order. A cursor page returns events strictly after the cursor in stable order, including after older events have expired.
+3. Add a worker-owned log writer that writes to SQLite directly through the injected client. Capture meaningful task output, including legacy `print`, logging, and failures during migration to in-process callables. Preserve UTF-8, newlines, and stage labels when tasks run concurrently. Redact secret values and credential-bearing URLs before persistence. Use short bounded batches, stream new output as work proceeds, and flush before recording a normal terminal state or on graceful cancellation. Avoid log writes inside business write transactions and blocking log producers while they hold a SQLite write lock. Report an unrecoverable log write failure honestly in the worker result and emit a safe diagnostic to the platform log when the DB itself is unavailable. Committed events must survive pod termination.
+4. Wire Reflex status, Tool and Admin job dialogs, and retained compatibility log and tail routes to the shared run/status and log readers. Pin an open detail view or tail stream to the execution ID returned by start or selected by the user. Use one status lookup for the inventory and fetch log text only for the selected run. Preserve the newest-run view, progress fields, and useful error feedback. Keep missing output, expired output, status unavailable, and terminal failure distinguishable where the data supports them. Keep `/logs` and `musicmind.view_logs` on `query_log`. Follow [UX guidelines](../ux-guidelines.md) and [the Admin brief](../admin-ux-redesign.md).
+5. Remove PID, `.log`, and progress file dependencies as each caller moves to the shared backend. `03` owns removal of the subprocess launch paths and the coordinated cutover. Treat existing files as optional operator archives. Log retention applies to stored events and does not require importing old file logs.
+
+## Ownership and handoff
+
+- Own the log schema migration, DB log operations inside `musicmind/clients/database/`, shared run/log models, and worker log capture. Coordinate schema and connection changes with `01`. Coordinate run transitions and cancellation with `03` before changing those fields.
+- Own UI and compatibility **log reads** and corresponding fixtures. `03` owns **start, stop, admission, and reconciliation**. Agree on the execution ID and status contract before editing common files such as `musicmind_ui/jobs.py`, `musicmind_ui/state.py`, and `web/app.py`.
+- Hand off schema upgrade behavior, the read/write contract, retention semantics, and tests demonstrating restart recovery without filesystem logs.
+
+## Acceptance checks
+
+- Upgrade a copy of a pre-change database twice and initialize an empty DB. Job events, queries, and domain data remain distinct.
+- With a fixed UTC clock, seed events older than, exactly at, and newer than seven days for at least two runs. Exercise read retention and append retention separately, including an empty tail read. Only strictly older job-log events are deleted, and run state and query rows remain available.
+- Use independent connections and concurrent writers to verify stable ordered cursor reads, run isolation, bounded tails, no duplicate records across pages, and correct reads after cursor rows expire. Exercise concurrent domain writes while a worker emits logs.
+- Start two executions of the same type in sequence. A viewer pinned to the first run never reads output from the second. Reconnect with a fresh web process and verify the prior status and committed tail. Verify both ordinary completion and an interrupted worker.
+- Cover stdout, stderr, multiline and partial output, stage identity, sanitized failures, and cancellation flush. Verify that pods and web requests do not need shared log files, Kubernetes pod-log permissions, or a live browser connection for output to persist.

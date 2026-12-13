@@ -1,0 +1,235 @@
+diff --git a/musicmind/helm/Chart.yaml b/musicmind/helm/Chart.yaml
+--- a/musicmind/helm/Chart.yaml
++++ b/musicmind/helm/Chart.yaml
+@@ -2,5 +2,5 @@
+ name: musicmind
+ description: MusicMind for Plex
+ type: application
+-version: 0.1.7
++version: 0.2.0
+ appVersion: "6a01bfe-opener-hourly-full"
+diff --git a/musicmind/helm/values.yaml b/musicmind/helm/values.yaml
+--- a/musicmind/helm/values.yaml
++++ b/musicmind/helm/values.yaml
+@@ -76,3 +76,16 @@
+   runAsUser: 0
+   seccompProfile:
+     type: RuntimeDefault
++
++jobs:
++  enabled: false
++  suspended: true
++  settingsKeySecret: ""
++  deadlineSeconds: 14400
++  longDeadlineSeconds: 604800
++  resources:
++    requests: {cpu: 100m, memory: 192Mi}
++    limits: {cpu: "1", memory: 1Gi}
++  longResources:
++    requests: {cpu: 250m, memory: 512Mi}
++    limits: {cpu: "2", memory: 4Gi}
+diff --git a/musicmind/helm/templates/_helpers.tpl b/musicmind/helm/templates/_helpers.tpl
+--- a/musicmind/helm/templates/_helpers.tpl
++++ b/musicmind/helm/templates/_helpers.tpl
+@@ -14,3 +14,42 @@
+ app.kubernetes.io/name: musicmind
+ app.kubernetes.io/instance: {{ .Release.Name }}
+ {{- end }}
++
++{{- define "musicmind.jobEnvironment" -}}
++- name: MUSICMIND_K8S_RELEASE
++  value: {{ .Release.Name | quote }}
++- name: MUSICMIND_K8S_TEMPLATE_FILE
++  value: /etc/musicmind/worker.json
++- name: MUSICMIND_DB_PATH
++  value: /app/data/musicmind.db
++{{- if .Values.jobs.settingsKeySecret }}
++- name: MUSICMIND_SETTINGS_KEY_FILE
++  value: /etc/musicmind-key/key
++{{- end }}
++{{- end }}
++
++{{- define "musicmind.jobMounts" -}}
++- name: worker-template
++  mountPath: /etc/musicmind
++  readOnly: true
++{{- if .Values.jobs.settingsKeySecret }}
++- name: settings-key
++  mountPath: /etc/musicmind-key
++  readOnly: true
++{{- end }}
++{{- end }}
++
++{{- define "musicmind.jobVolumes" -}}
++- name: worker-template
++  configMap:
++    name: {{ include "musicmind.fullname" . }}-worker
++{{- if .Values.jobs.settingsKeySecret }}
++- name: settings-key
++  secret:
++    secretName: {{ .Values.jobs.settingsKeySecret | quote }}
++    defaultMode: 0400
++    items:
++      - key: key
++        path: key
++{{- end }}
++{{- end }}
+diff --git a/musicmind/helm/templates/deployment.yaml b/musicmind/helm/templates/deployment.yaml
+--- a/musicmind/helm/templates/deployment.yaml
++++ b/musicmind/helm/templates/deployment.yaml
+@@ -30,7 +30,10 @@
+       labels:
+         {{- include "musicmind.selectorLabels" . | nindent 8 }}
+     spec:
+-      automountServiceAccountToken: false
++      {{- if .Values.jobs.enabled }}
++      serviceAccountName: {{ include "musicmind.fullname" . }}-backend
++      {{- end }}
++      automountServiceAccountToken: {{ .Values.jobs.enabled }}
+       {{- with .Values.nodeSelector }}
+       nodeSelector:
+         {{- toYaml . | nindent 8 }}
+@@ -47,13 +50,18 @@
+             - /app/docker-entrypoint.sh
+           args:
+             - python3
++            {{- if not .Values.jobs.enabled }}
+             - /app/musicmind-start.py
++            {{- end }}
+             {{- range .Values.app.args }}
+             - {{ . | quote }}
+             {{- end }}
+           securityContext:
+             {{- toYaml .Values.securityContext | nindent 12 }}
+           env:
++            {{- if .Values.jobs.enabled }}
++            {{- include "musicmind.jobEnvironment" . | nindent 12 }}
++            {{- end }}
+             - name: TF_ENABLE_MLIR_GRAPH_OPTIMIZATION
+               value: "1"
+             - name: TZ
+@@ -112,6 +120,9 @@
+           resources:
+             {{- toYaml .Values.resources | nindent 12 }}
+           volumeMounts:
++            {{- if .Values.jobs.enabled }}
++            {{- include "musicmind.jobMounts" . | nindent 12 }}
++            {{- end }}
+             - name: startup
+               mountPath: /app/musicmind-start.py
+               subPath: musicmind-start.py
+@@ -128,6 +139,9 @@
+               mountPath: {{ .Values.plex.mediaMountPath | quote }}
+               readOnly: true
+       volumes:
++        {{- if .Values.jobs.enabled }}
++        {{- include "musicmind.jobVolumes" . | nindent 8 }}
++        {{- end }}
+         - name: startup
+           configMap:
+             name: {{ include "musicmind.fullname" . }}-startup
+diff --git a/musicmind/helm/templates/jobs.yaml b/musicmind/helm/templates/jobs.yaml
+new file mode 100644
+--- /dev/null
++++ b/musicmind/helm/templates/jobs.yaml
+@@ -0,0 +1,100 @@
++{{- if .Values.jobs.enabled }}
++{{- $name := include "musicmind.fullname" . }}
++{{- $claim := default (printf "%s-data" $name) .Values.persistence.claimName }}
++{{- $image := printf "%s@%s" .Values.image.repository (required "Jobs require an immutable image.digest" .Values.image.digest) }}
++{{- $env := list (dict "name" "MUSICMIND_DB_PATH" "value" "/app/data/musicmind.db") (dict "name" "MUSICMIND_POD_UID" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.uid"))) (dict "name" "TZ" "value" .Values.timezone) }}
++{{- $env = append $env (dict "name" "TF_ENABLE_MLIR_GRAPH_OPTIMIZATION" "value" "1") }}
++{{- $mounts := list (dict "name" "data" "mountPath" "/app/data") (dict "name" "media" "mountPath" .Values.plex.mediaMountPath "readOnly" true) }}
++{{- $volumes := list (dict "name" "data" "persistentVolumeClaim" (dict "claimName" $claim)) (dict "name" "media" "persistentVolumeClaim" (dict "claimName" .Values.plex.mediaClaimName "readOnly" true)) }}
++{{- if .Values.jobs.settingsKeySecret }}
++{{- $env = append $env (dict "name" "MUSICMIND_SETTINGS_KEY_FILE" "value" "/etc/musicmind-key/key") }}
++{{- $mounts = append $mounts (dict "name" "settings-key" "mountPath" "/etc/musicmind-key" "readOnly" true) }}
++{{- $volumes = append $volumes (dict "name" "settings-key" "secret" (dict "secretName" .Values.jobs.settingsKeySecret "defaultMode" 256 "items" (list (dict "key" "key" "path" "key")))) }}
++{{- end }}
++{{- $worker := dict "image" $image "imagePullPolicy" .Values.image.pullPolicy "env" $env "volumeMounts" $mounts "securityContext" .Values.securityContext "resources" .Values.jobs.resources }}
++{{- $template := dict "worker" $worker "nodeSelector" .Values.nodeSelector "imagePullSecrets" .Values.image.pullSecrets "volumes" $volumes "terminationGracePeriodSeconds" 60 "longResources" .Values.jobs.longResources "deadlineSeconds" .Values.jobs.deadlineSeconds "longDeadlineSeconds" .Values.jobs.longDeadlineSeconds }}
++apiVersion: v1
++kind: ConfigMap
++metadata:
++  name: {{ $name }}-worker
++data:
++  worker.json: |
++    {{ $template | mustToJson }}
++{{- range $role := list "backend" "dispatcher" }}
++---
++apiVersion: v1
++kind: ServiceAccount
++metadata:
++  name: {{ $name }}-{{ $role }}
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: Role
++metadata:
++  name: {{ $name }}-{{ $role }}
++rules:
++  - apiGroups: ["batch"]
++    resources: ["jobs"]
++    verbs: ["get", "create", "delete"]
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: RoleBinding
++metadata:
++  name: {{ $name }}-{{ $role }}
++subjects:
++  - kind: ServiceAccount
++    name: {{ $name }}-{{ $role }}
++    namespace: {{ $.Release.Namespace }}
++roleRef:
++  apiGroup: rbac.authorization.k8s.io
++  kind: Role
++  name: {{ $name }}-{{ $role }}
++{{- end }}
++---
++apiVersion: batch/v1
++kind: CronJob
++metadata:
++  name: {{ $name }}-dispatcher
++spec:
++  schedule: "* * * * *"
++  suspend: {{ .Values.jobs.suspended }}
++  concurrencyPolicy: Forbid
++  startingDeadlineSeconds: 45
++  successfulJobsHistoryLimit: 1
++  failedJobsHistoryLimit: 3
++  jobTemplate:
++    spec:
++      backoffLimit: 0
++      activeDeadlineSeconds: 180
++      template:
++        spec:
++          restartPolicy: Never
++          serviceAccountName: {{ $name }}-dispatcher
++          {{- with .Values.nodeSelector }}
++          nodeSelector:
++            {{- toYaml . | nindent 12 }}
++          {{- end }}
++          {{- with .Values.image.pullSecrets }}
++          imagePullSecrets:
++            {{- toYaml . | nindent 12 }}
++          {{- end }}
++          containers:
++            - name: dispatcher
++              image: {{ $image | quote }}
++              imagePullPolicy: {{ .Values.image.pullPolicy }}
++              command: ["python3", "-m", "musicmind.job_runtime", "dispatch"]
++              env:
++                {{- include "musicmind.jobEnvironment" . | nindent 16 }}
++              securityContext:
++                {{- toYaml .Values.securityContext | nindent 16 }}
++              resources:
++                {{- toYaml .Values.jobs.resources | nindent 16 }}
++              volumeMounts:
++                {{- include "musicmind.jobMounts" . | nindent 16 }}
++                - name: data
++                  mountPath: /app/data
++          volumes:
++            {{- include "musicmind.jobVolumes" . | nindent 12 }}
++            - name: data
++              persistentVolumeClaim:
++                claimName: {{ $claim | quote }}
++{{- end }}

@@ -4,7 +4,8 @@ assets/external/
 *.py[cod]
 job_logs/
 # Credentials — never commit these
-config.py
+/config.py
+*.settings.key
 
 # Database — contains personal listening history
 *.db
@@ -30,7 +31,7 @@ dist/
 .DS_Store
 
 # Licensed model files — CC BY-NC-SA, link don't bundle
-models/
+/models/
 
 # Timestamped backups made by auth.py (they contain tokens)
 *.bak-*

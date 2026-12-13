@@ -23,10 +23,14 @@ services:
     ports:
       - "${MUSICMIND_PORT:-8787}:8787"
     environment:
-      - PLEX_URL=${PLEX_URL}
-      - PLEX_TOKEN=${PLEX_TOKEN}
+      - MUSICMIND_BASE_DIR
+      - MUSICMIND_DB_PATH
+      - MUSICMIND_SETTINGS_KEY_FILE
+      - MUSICMIND_IS_MASTER
+      - PLEX_URL=${PLEX_URL:-}
+      - PLEX_TOKEN=${PLEX_TOKEN:-}
       - MUSIC_LIB=${MUSIC_LIB:-Music}
-      - OPENAI_KEY=${OPENAI_KEY}
+      - OPENAI_KEY=${OPENAI_KEY:-}
       - LASTFM_KEY=${LASTFM_KEY:-}
       - LASTFM_USER=${LASTFM_USER:-}
       - LASTFM_HOURLY_ENABLED=${LASTFM_HOURLY_ENABLED:-true}
@@ -34,6 +38,8 @@ services:
       - FOR_YOU_ENABLED=${FOR_YOU_ENABLED:-true}
       - FOR_YOU_TIMEZONE=${FOR_YOU_TIMEZONE:-Europe/London}
       - FOR_YOU_ACCOUNT_ID=${FOR_YOU_ACCOUNT_ID:-1}
+      - FOR_YOU_MODEL=${FOR_YOU_MODEL:-gpt-4o-mini}
+      - ACOUSTID_KEY=${ACOUSTID_KEY:-}
     volumes:
       - musicmind_full_data:/app/data
       - musicmind_full_models:/app/models

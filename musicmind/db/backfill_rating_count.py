@@ -18,44 +18,56 @@ Usage:
     python3.12 -m musicmind.db.backfill_rating_count
 """
 
-import sys, os, sqlite3
+import logging
+from musicmind.clients.database import Database
+from musicmind.clients.integrations import PlexClient
+from musicmind.config import build as build_settings, guard_legacy_database, load_bootstrap
 
-from config import PLEX_URL, PLEX_TOKEN, MUSIC_LIB, DB_PATH
+
+_log = logging.getLogger(__name__)
 
 
 def main():
     from plexapi.server import PlexServer
 
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
-    music = plex.library.section(MUSIC_LIB)
+    bootstrap = load_bootstrap()
+    guard_legacy_database(bootstrap)
+    database = Database(bootstrap.db_path)
+    settings = build_settings(database, bootstrap).runtime_for_existing_database()
+    plex = PlexClient(lambda: settings, PlexServer).server(settings)
+    return run(database, plex, settings.MUSIC_LIB)
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA busy_timeout=60000")
 
-    updated = 0
-    checked = 0
-    print("Walking library and backfilling rating_count...\n")
+def run(db: Database, plex, library_name):
+    music = plex.library.section(library_name)
 
-    for artist in music.searchArtists():
-        for album in artist.albums():
-            for track in album.tracks():
-                checked += 1
-                conn.execute(
-                    "UPDATE tracks SET rating_count = ? WHERE rating_key = ?",
-                    (track.ratingCount, str(track.ratingKey)),
-                )
-                if track.ratingCount is not None:
-                    updated += 1
-                if checked % 1000 == 0:
-                    conn.commit()
-                    print(
-                        f"  {checked} checked, {updated} with real rating_count so far..."
+    with db.connection() as conn:
+        conn.execute("PRAGMA busy_timeout=60000")
+
+        updated = 0
+        checked = 0
+        _log.info("Walking library and backfilling rating_count...\n")
+
+        for artist in music.searchArtists():
+            for album in artist.albums():
+                for track in album.tracks():
+                    checked += 1
+                    conn.execute(
+                        "UPDATE tracks SET rating_count = ? WHERE rating_key = ?",
+                        (track.ratingCount, str(track.ratingKey)),
                     )
+                    if track.ratingCount is not None:
+                        updated += 1
+                    if checked % 1000 == 0:
+                        conn.commit()
+                        _log.info(
+                            f"  {checked} checked, {updated} with real rating_count so far..."
+                        )
 
-    conn.commit()
-    conn.close()
-    print(f"\nDone. {checked} tracks checked, {updated} had a real rating_count value.")
+        conn.commit()
+    _log.info(f"\nDone. {checked} tracks checked, {updated} had a real rating_count value.")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

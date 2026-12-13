@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3.12
 """
 MusicMind for Plex - Copy-Forward Analysis (gatekeeper skip-logic)
@@ -34,11 +35,11 @@ Usage:
     python3.12 -m musicmind.analysis.copy_forward_analysis
 """
 
-import sys
-import os
-import sqlite3
+import logging
 
-from config import DB_PATH
+
+_log = logging.getLogger(__name__)
+
 
 
 def table_exists(conn, name):
@@ -135,35 +136,40 @@ def copy_forward_vi(conn):
     return copied, len(candidates), None
 
 
-def main():
-    print("MusicMind for Plex - Copy-Forward Analysis")
-    print("=" * 50)
+def run(conn):
+    _log.info("MusicMind for Plex - Copy-Forward Analysis")
+    _log.info("=" * 50)
 
-    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.execute("PRAGMA busy_timeout=60000")
 
-    print("Checking Synapse data (BPM/key/danceability)...")
+    _log.info("Checking Synapse data (BPM/key/danceability)...")
     syn_copied, syn_candidates = copy_forward_synapse(conn)
-    print(
+    _log.info(
         f"  {syn_copied}/{syn_candidates} tracks matched an already-analyzed "
         f"duplicate — copied, no re-analysis needed."
     )
 
-    print("\nChecking VI data (voice/instrumental)...")
+    _log.info("\nChecking VI data (voice/instrumental)...")
     vi_copied, vi_candidates, vi_skip_reason = copy_forward_vi(conn)
     if vi_skip_reason:
-        print(f"  {vi_skip_reason}")
+        _log.info(f"  {vi_skip_reason}")
     else:
-        print(
+        _log.info(
             f"  {vi_copied}/{vi_candidates} tracks matched an already-analyzed "
             f"duplicate — copied, no re-analysis needed."
         )
 
-    conn.close()
-    print("\n" + "=" * 50)
-    print(f"Done. Synapse: {syn_copied} copied. VI: {vi_copied} copied.")
-    print("=" * 50)
+    _log.info("\n" + "=" * 50)
+    _log.info(f"Done. Synapse: {syn_copied} copied. VI: {vi_copied} copied.")
+    _log.info("=" * 50)
+
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("copyforward")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

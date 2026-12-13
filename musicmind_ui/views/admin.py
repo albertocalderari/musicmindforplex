@@ -4,7 +4,7 @@ from random import Random
 
 import reflex as rx
 from musicmind_ui.job_definitions import JOB_GROUPS
-from musicmind_ui.state import LASTFM_KEY, UI
+from musicmind_ui.state import UI
 from .components import panel, shell
 
 
@@ -171,10 +171,14 @@ def admin_page():
                           rx.heading("Library Operations", as_="h2", size="4"),
                           rx.icon("chevron-down", size=20, class_name="library-operations-chevron",
                                   aria_hidden="true")),
-                      rx.box(*[job_entry(name, label, detail) for group, _, items in JOB_GROUPS if group == "Library"
-                               for name, label, detail in items if LASTFM_KEY or name != "lastfm"], class_name="job-list"),
-                      rx.cond(not bool(LASTFM_KEY), rx.text(
-                          "To enable Last.fm sync, configure an API key owned by someone with an active Last.fm Pro subscription."
+                      rx.box(*[
+                          rx.cond(UI.lastfm_sync_available, job_entry(name, label, detail), rx.fragment())
+                          if name == "lastfm" else job_entry(name, label, detail)
+                          for group, _, items in JOB_GROUPS if group == "Library" for name, label, detail in items
+                      ], class_name="job-list"),
+                      rx.cond(~UI.lastfm_sync_available, rx.text(
+                          "Add a Last.fm API key and username in ", rx.link("Settings", href="/settings"),
+                          " to enable sync."
                       ), rx.fragment()),
                       open=True, id="library-operations", class_name="job-group admin-section"),
         rx.box(rx.heading("Library tools", as_="h2", size="5"),

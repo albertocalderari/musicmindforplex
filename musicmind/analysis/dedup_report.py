@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3.12
 """
 MusicMind for Plex - Duplicate Detection via Acoustic Fingerprint
@@ -14,15 +15,14 @@ Usage:
     python3.12 -m musicmind.analysis.dedup_report
 """
 
-import sys
-import os
-import sqlite3
-
-from config import DB_PATH
+import logging
 
 
-def main():
-    conn = sqlite3.connect(DB_PATH, timeout=60)
+_log = logging.getLogger(__name__)
+
+
+
+def run(conn):
     conn.execute("PRAGMA busy_timeout=60000")
 
     total_fp = conn.execute(
@@ -38,14 +38,13 @@ def main():
         ORDER BY cnt DESC
     """).fetchall()
 
-    print("MusicMind for Plex - Duplicate Detection Report")
-    print("=" * 50)
-    print(f"Fingerprinted tracks: {total_fp}")
-    print(f"Duplicate groups found: {len(dupe_groups)}\n")
+    _log.info("MusicMind for Plex - Duplicate Detection Report")
+    _log.info("=" * 50)
+    _log.info(f"Fingerprinted tracks: {total_fp}")
+    _log.info(f"Duplicate groups found: {len(dupe_groups)}\n")
 
     if not dupe_groups:
-        print("No duplicates found among fingerprinted tracks.")
-        conn.close()
+        _log.info("No duplicates found among fingerprinted tracks.")
         return
 
     total_dupe_tracks = 0
@@ -63,21 +62,26 @@ def main():
             (fingerprint,),
         ).fetchall()
 
-        print(f"--- {cnt} copies (fingerprint {fingerprint[:20]}...) ---")
+        _log.info(f"--- {cnt} copies (fingerprint {fingerprint[:20]}...) ---")
         for rk, title, artist, album, dur in rows:
-            print(f"  [{rk}] {title} — {artist}  ({album})  {dur:.1f}s")
-        print()
+            _log.info(f"  [{rk}] {title} — {artist}  ({album})  {dur:.1f}s")
+        _log.info("")
 
         total_dupe_tracks += cnt
         total_wasted += cnt - 1  # cnt-1 are the "extra" copies per group
 
-    print("=" * 50)
-    print(f"Total tracks involved in duplicates: {total_dupe_tracks}")
-    print(f"Extra copies (cnt-1 per group): {total_wasted}")
-    print("=" * 50)
+    _log.info("=" * 50)
+    _log.info(f"Total tracks involved in duplicates: {total_dupe_tracks}")
+    _log.info(f"Extra copies (cnt-1 per group): {total_wasted}")
+    _log.info("=" * 50)
 
-    conn.close()
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("dedup")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

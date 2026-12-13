@@ -1,91 +1,514 @@
-"""Section job runs keep their order and report partial failures."""
+"""Durable execution, conflict admission, output retention and group behavior."""
 
-import tempfile
-import unittest
-from pathlib import Path
-from unittest.mock import patch
+import sys
+import asyncio
+import logging
+import threading
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
+import pytest
+from plexapi.exceptions import NotFound as PlexNotFound
+
+from musicmind.application import job_worker
+from musicmind.application.job_tasks import Tasks
+from musicmind.application.jobs import Jobs
+from musicmind.clients.database import Database
+from musicmind.clients.database.jobs import RETENTION_SECONDS, JobStore, init_schema
+from musicmind.clients.kubernetes import KubernetesError
+from musicmind.db.schema import init_all
 from musicmind_ui import jobs
-from musicmind_ui.musicmind_ui import JOB_GROUPS
+from musicmind_ui.job_definitions import JOB_GROUPS
 
 
-class JobGroupTests(unittest.TestCase):
-    def test_section_buttons_cover_every_listed_job(self):
-        for label, _, entries in JOB_GROUPS:
-            self.assertEqual(jobs.GROUP_COMMANDS[f"group_{label.lower()}"],
-                             tuple(name for name, _, _ in entries))
+class Cluster:
+    release = "test"
 
-    def test_group_continues_after_a_failed_job(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with (patch.object(jobs, "JOB_DIR", Path(temp_dir)),
-                  patch.object(jobs, "group_tasks", return_value=("gaps", "fingerprint", "copyforward")),
-                  patch.object(jobs, "_run_one", side_effect=[0, 1, 0]) as run_one,
-                  patch.object(jobs.time, "sleep")):
-                self.assertEqual(jobs.run("group_analysis", []), 1)
-                self.assertEqual(
-                    [call.args[0] for call in run_one.call_args_list],
-                    ["gaps", "fingerprint", "copyforward"],
-                )
-                self.assertEqual(jobs.status("group_analysis")["exit_code"], 1)
+    def __init__(self):
+        self.jobs = {}
+        self.launches = []
+        self.delay_response = False
+        self.offline = False
 
-    def test_group_rejects_a_running_member(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with (patch.object(jobs, "JOB_DIR", Path(temp_dir)),
-                  patch.object(jobs, "group_tasks", return_value=("gaps", "fingerprint")),
-                  patch.object(jobs, "status", side_effect=lambda name: {"running": name == "gaps"})):
-                with self.assertRaisesRegex(ValueError, "gaps is running"):
-                    jobs.start("group_analysis")
+    def get(self, name):
+        if self.offline:
+            raise KubernetesError("Unavailable")
+        return self.jobs.get(name)
 
-    def test_member_rejects_a_running_group(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with (patch.object(jobs, "JOB_DIR", Path(temp_dir)),
-                  patch.object(jobs, "group_tasks", return_value=("gaps", "fingerprint")),
-                  patch.object(jobs, "status", side_effect=lambda name: {"running": name == "group_analysis"})):
-                with self.assertRaisesRegex(ValueError, "group_analysis is running"):
-                    jobs.start("gaps")
+    def create(self, name, run_id, long_running):
+        self.launches.append((name, run_id, long_running))
+        if name in self.jobs:
+            raise KubernetesError("Exists", 409)
+        self.jobs[name] = {"metadata": {"name": name, "uid": name + "-uid", "labels": {
+            "app.kubernetes.io/instance": self.release, "musicmind.io/execution": run_id,
+        }}}
+        if self.delay_response:
+            raise KubernetesError("Timeout")
+        return self.jobs[name]
+
+    def delete(self, name, job_uid):
+        resource = self.jobs[name]
+        assert resource["metadata"]["uid"] == job_uid
+        resource["metadata"]["deletionTimestamp"] = "now"
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.fixture
+def system(tmp_path):
+    db = Database(tmp_path / "jobs.sqlite")
+    with db.connection() as conn:
+        init_schema(conn)
+    store = JobStore(db)
+    settings = SimpleNamespace(
+        LASTFM_KEY="private-lastfm-key", LASTFM_USER="user", LASTFM_HOURLY_ENABLED=True,
+        FOR_YOU_TIMEZONE="Europe/London", FOR_YOU_ENABLED=False,
+        OPENAI_KEY="private-openai-key", PLEX_URL="", PLEX_TOKEN="", ACOUSTID_KEY="",
+    )
+    provider = SimpleNamespace(runtime=lambda: settings)
+    cluster = Cluster()
+    clock = Mock(return_value=2 * RETENTION_SECONDS)
+    return Jobs(store, cluster, provider, clock), store, cluster, provider, clock
 
 
-class JobEventTests(unittest.IsolatedAsyncioTestCase):
-    async def test_start_stays_inline_and_select_job_resolves_labels(self):
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from musicmind_ui.state import UI
+def test_section_buttons_cover_every_listed_job():
+    for label, _, entries in JOB_GROUPS:
+        assert jobs.GROUP_COMMANDS[f"group_{label.lower()}"] == tuple(name for name, _, _ in entries)
 
-        async def watch_job():
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize(("missing", "message"), [
+    ("artist", "No artist matched in Plex."),
+    ("album", "No album matched for that artist in Plex."),
+    ("tracks", "The matched Plex album has no tracks to refresh."),
+])
+def test_album_refresh_records_no_match_as_failed(system, apply, missing, message):
+    service, store, _, provider, clock = system
+    provider.runtime().MUSIC_LIB = "Music"
+    plex = Mock()
+    search = plex.library.section.return_value.search
+    artist = Mock()
+    search.return_value = [] if missing == "artist" else [artist]
+    if missing == "album":
+        artist.album.side_effect = PlexNotFound("private Plex response")
+    else:
+        artist.album.return_value.tracks.return_value = []
+    tasks = Tasks(store.db, provider.runtime(), Mock(return_value=plex), Mock())
+    args = ["Artist", "Album"] + (["--run"] if apply else [])
+    run_id = service.start("resync", args)["execution_id"]
+
+    assert job_worker.run(store, run_id, "pod", provider, lambda _: tasks, clock) == 1
+
+    result = service.status("resync", execution_id=run_id)
+    assert result["status"] == "failed"
+    assert message in result["log"]
+    assert "private Plex response" not in result["log"]
+
+
+def test_album_refresh_previews_and_applies_a_match(system):
+    service, store, _, provider, clock = system
+    provider.runtime().MUSIC_LIB = "Music"
+    plex = Mock()
+    album = Mock(title="Album", year=2026)
+    album.tracks.return_value = [SimpleNamespace(
+        ratingKey=23, title="Track", duration=1000, viewCount=0, lastViewedAt=None,
+        userRating=None, addedAt=None, updatedAt=None,
+    )]
+    artist = Mock(title="Artist", genres=[])
+    artist.album.return_value = album
+    plex.library.section.return_value.search.return_value = [artist]
+    tasks = Tasks(store.db, provider.runtime(), Mock(return_value=plex), Mock())
+    with store.db.connection() as conn:
+        init_all(conn)
+
+    preview = service.start("resync", ["Artist", "Album"])["execution_id"]
+    assert job_worker.run(store, preview, "preview-pod", provider, lambda _: tasks, clock) == 0
+    assert service.status("resync", execution_id=preview)["status"] == "succeeded"
+    with store.db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tracks").scalar() == 0
+
+    apply = service.start("resync", ["Artist", "Album", "--run"])["execution_id"]
+    assert job_worker.run(store, apply, "apply-pod", provider, lambda _: tasks, clock) == 0
+    assert service.status("resync", execution_id=apply)["status"] == "succeeded"
+    with store.db.connection() as conn:
+        assert tuple(conn.execute("SELECT artist, album, title FROM tracks").one()) == ("Artist", "Album", "Track")
+
+
+def test_group_continues_after_failure_without_creating_child_jobs(system):
+    service, store, cluster, provider, clock = system
+    execution_id = service.start("group_analysis")["execution_id"]
+    tasks = Mock(settings=provider.runtime())
+    tasks.run.side_effect = [0, 1, 0]
+
+    assert job_worker.run(store, execution_id, "pod", provider, lambda _: tasks, clock) == 1
+    assert [call.args[0] for call in tasks.run.call_args_list] == ["gaps", "fingerprint", "copyforward"]
+    assert len(cluster.launches) == 1
+    result = service.status("group_analysis")
+    assert result["exit_code"] == 1
+    assert "Section finished with failures: fingerprint" in result["log"]
+
+
+def test_full_sync_skips_dependents_but_runs_independent_tasks_in_one_job(system):
+    service, store, cluster, provider, clock = system
+    execution = service.start("fullsync")["execution_id"]
+    tasks = Mock(settings=provider.runtime())
+    tasks.run.side_effect = lambda name, *args, **kwargs: int(name == "fingerprint")
+
+    assert job_worker.run(store, execution, "pod", provider, lambda _: tasks, clock) == 1
+    result = service.status("fullsync")
+    assert result["stages"]["fingerprint"] == "failed"
+    for name in ("copy_forward", "recording_mbids", "synapse"):
+        assert result["stages"][name] == "skipped"
+    assert result["stages"]["ai_enrich"] == "succeeded"
+    assert result["progress"] < 100
+    assert len(cluster.launches) == 1
+    assert [call.args[0] for call in tasks.run.call_args_list][:2] == ["plex_scan", "ingest"]
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("gaps", "group_analysis"), ("group_analysis", "gaps"),
+    ("synapse_count", "synapse_full"), ("group_library", "fullsync"),
+    ("fullsync", "fingerprint"), ("for_you", "plex_history"),
+])
+def test_overlapping_jobs_are_rejected(system, first, second):
+    service, _, cluster, _, _ = system
+    service.start(first)
+    with pytest.raises(ValueError, match=f"{first} is running"):
+        service.start(second)
+    assert len(cluster.launches) == 1
+
+
+def test_two_concurrent_submissions_only_launch_once(system):
+    service, _, cluster, _, _ = system
+    gate = threading.Barrier(2)
+    results = []
+
+    def start():
+        gate.wait()
+        try:
+            results.append(service.start("fingerprint")["execution_id"])
+        except ValueError:
+            results.append("rejected")
+
+    workers = [threading.Thread(target=start) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=5)
+    assert results.count("rejected") == 1
+    assert len(cluster.launches) == 1
+
+
+def test_ambiguous_creation_gets_adopted_and_worker_claim_stays_unique(system):
+    service, store, cluster, provider, clock = system
+    cluster.delay_response = True
+    key = "12345678876543211234567887654321"
+    result = service.start("ingest", run_id=key)
+    assert result["status"] == "pending"
+    assert service.start("ingest", run_id=key)["execution_id"] == key
+    tasks = Mock()
+    tasks.run.return_value = 0
+    assert job_worker.run(store, key, "pod1", provider, lambda _: tasks, clock) == 0
+    assert job_worker.run(store, key, "pod2", provider, lambda _: tasks, clock) == 0
+    assert tasks.run.call_count == 1
+    assert len(cluster.launches) == 1
+
+
+def test_failed_ownership_lookup_does_not_release_a_pending_reservation(system):
+    service, store, cluster, _, _ = system
+    run_id = "12" * 16
+    create = cluster.create
+
+    def ambiguous_create(*args):
+        create(*args)
+        cluster.offline = True
+        raise KubernetesError("Timeout")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cluster, "create", ambiguous_create)
+        with pytest.raises(KubernetesError, match="Unavailable"):
+            service.start("ingest", run_id=run_id)
+    with pytest.raises(ValueError, match="ingest is running"):
+        service.start("ingest")
+    assert store.get(run_id)["status"] == "pending"
+    cluster.offline = False
+    assert service.status("ingest")["execution_id"] == run_id
+    assert store.get(run_id)["job_uid"] == service.job_name(run_id) + "-uid"
+    assert len(cluster.launches) == 1
+
+
+def test_dispatch_recovers_reservation_and_checks_ownership_before_adoption(system):
+    service, store, cluster, provider, clock = system
+    provider.runtime().LASTFM_HOURLY_ENABLED = False
+    run_id = "aa" * 16
+    store.reserve(run_id, "ingest", [], "manual", {"ingest"}, clock())
+    service.dispatch()
+    assert store.get(run_id)["job_uid"] == service.job_name(run_id) + "-uid"
+    assert len(cluster.launches) == 1
+    cluster.jobs[service.job_name(run_id)]["metadata"]["labels"]["app.kubernetes.io/instance"] = "other"
+    assert service.status("ingest")["status"] == "unavailable"
+    with pytest.raises(KubernetesError, match="ownership"):
+        service.stop("ingest")
+    assert "deletionTimestamp" not in cluster.jobs[service.job_name(run_id)]["metadata"]
+
+
+def test_cancellation_holds_admission_until_foreground_deletion(system):
+    service, _, cluster, _, _ = system
+    execution_id = service.start("synapse")["execution_id"]
+    assert service.stop("synapse", execution_id=execution_id)["status"] == "cancelling"
+    with pytest.raises(ValueError):
+        service.start("synapse_full")
+    cluster.jobs.clear()
+    assert service.status("synapse")["status"] == "stopped"
+    assert service.start("synapse")["execution_id"] != execution_id
+
+
+def test_missing_job_is_interrupted_but_outage_and_completed_ttl_preserve_status(system):
+    service, store, cluster, _, clock = system
+    execution_id = service.start("ingest")["execution_id"]
+    cluster.offline = True
+    assert service.status("ingest")["status"] == "unavailable"
+    cluster.offline = False
+    cluster.jobs.clear()
+    assert service.status("ingest")["status"] == "interrupted"
+    fresh = service.start("ingest")["execution_id"]
+    store.finish(fresh, "succeeded", clock(), 0)
+    cluster.jobs.clear()
+    assert service.status("ingest")["status"] == "succeeded"
+
+
+def test_strict_retention_prunes_all_runs_on_write_and_empty_read(system):
+    service, store, _, _, clock = system
+    run_a = service.start("ingest")["execution_id"]
+    run_b = service.start("fingerprint")["execution_id"]
+    now = clock()
+    boundary = now - RETENTION_SECONDS
+    with store.db.connection() as conn:
+        conn.executemany("INSERT INTO job_events(run_id,created,channel,text) VALUES (?,?,'stderr',?)", [
+            (run_a, boundary - 1, "old-a"), (run_a, boundary, "edge"),
+            (run_b, boundary - 1, "old-b"),
+        ])
+    store.append(run_a, [(now, "stdout", None, "new")], now)
+    with store.db.connection() as conn:
+        assert conn.execute("SELECT text FROM job_events ORDER BY id").fetchall() == [("edge",), ("new",)]
+        conn.execute("INSERT INTO job_events(run_id,created,channel,text) VALUES (?,?,'stderr',?)",
+                     (run_a, boundary - 1, "newly-seeded-old"))
+    assert service.logs(run_b) == []
+    assert [event["text"] for event in service.logs(run_a)] == ["edge", "new"]
+
+
+def test_output_pins_execution_and_redacts_credentials(system):
+    service, store, _, provider, clock = system
+    first = service.start("ingest")["execution_id"]
+    def emit(*args, **kwargs):
+        logger = logging.getLogger(__name__)
+        logger.info("one")
+        logger.error("failing %s %s", "private-openai-key", "https://example.test?X-Plex-Token=secret")
+        return 1
+
+    tasks = Mock()
+    tasks.run.side_effect = emit
+    assert job_worker.run(store, first, "pod", provider, lambda _: tasks, clock) == 1
+    output = service.logs(first)
+    assert output[0]["text"] == "one\n"
+    assert "private-openai-key" not in output[1]["text"]
+    assert "secret" not in output[1]["text"]
+    second = service.start("ingest")["execution_id"]
+    assert service.status("ingest", execution_id=first)["log"] == "".join(row["text"] for row in output)
+    assert service.status("ingest", execution_id=second)["log"] == ""
+    assert service.logs(first, after=output[0]["id"]) == output[1:]
+
+
+def test_dispatch_reads_changed_settings_and_retries_the_current_slot(system):
+    service, store, cluster, provider, clock = system
+    settings = provider.runtime()
+    settings.LASTFM_HOURLY_ENABLED = False
+    assert service.dispatch() == []
+    settings.LASTFM_HOURLY_ENABLED = True
+    run, = service.dispatch()
+    assert run["name"] == "lastfm"
+    assert service.dispatch() == []
+    store.finish(run["execution_id"], "failed", clock(), 1)
+    clock.return_value += 299
+    assert service.dispatch() == []
+    clock.return_value += 1
+    retry, = service.dispatch()
+    assert retry["execution_id"] != run["execution_id"]
+    assert len(cluster.launches) == 2
+
+
+def test_dispatch_gives_daily_work_priority_over_hourly_plex_history(system):
+    service, store, _, provider, clock = system
+    settings = provider.runtime()
+    settings.FOR_YOU_ENABLED = True
+    settings.PLEX_URL = "http://plex.invalid"
+    settings.PLEX_TOKEN = "private-plex-token"
+    settings.LASTFM_HOURLY_ENABLED = False
+    run, = service.dispatch()
+    assert run["name"] == "for_you"
+    assert service.dispatch() == []
+    store.finish(run["execution_id"], "succeeded", clock(), 0)
+    hourly, = service.dispatch()
+    assert hourly["name"] == "plex_history"
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_daily_completion_after_midnight_does_not_satisfy_the_new_day(system, scheduled):
+    service, store, _, provider, clock = system
+    settings = provider.runtime()
+    settings.FOR_YOU_ENABLED = True
+    settings.PLEX_URL, settings.PLEX_TOKEN = "http://plex.invalid", "secret"
+    settings.LASTFM_HOURLY_ENABLED = False
+    started = datetime(2026, 3, 28, 23, 59, tzinfo=timezone.utc).timestamp()
+    clock.return_value = started
+    first = service.dispatch()[0] if scheduled else service.start("for_you")
+    tasks = Mock()
+
+    def cross_midnight(*args, **kwargs):
+        clock.return_value += 120
+        return 0
+
+    tasks.run.side_effect = cross_midnight
+    assert job_worker.run(store, first["execution_id"], "pod", provider, lambda _: tasks, clock) == 0
+    tasks.run.assert_called_once_with("for_you", [], scheduled=scheduled, started=started)
+    second, = service.dispatch()
+    assert store.get(second["execution_id"])["schedule_slot"] == "2026-03-29"
+
+
+def test_worker_rejects_a_scheduled_job_that_boots_in_another_hour(system):
+    service, store, _, provider, clock = system
+    first, = service.dispatch()
+    clock.return_value += 3600
+    builder = Mock()
+
+    assert job_worker.run(store, first["execution_id"], "late-pod", provider, builder, clock) == 143
+    builder.assert_not_called()
+    assert service.status("lastfm")["status"] == "stopped"
+    second, = service.dispatch()
+    assert second["execution_id"] != first["execution_id"]
+
+
+def test_earlier_daily_success_is_preserved_when_returning_to_a_timezone(system):
+    service, store, _, provider, clock = system
+    settings = provider.runtime()
+    settings.FOR_YOU_ENABLED = True
+    settings.PLEX_URL, settings.PLEX_TOKEN = "http://plex.invalid", "secret"
+    settings.LASTFM_HOURLY_ENABLED = False
+    clock.return_value = datetime(2026, 10, 25, 12, tzinfo=timezone.utc).timestamp()
+    first, = service.dispatch()
+    store.finish(first["execution_id"], "succeeded", clock(), 0)
+    settings.FOR_YOU_TIMEZONE = "Pacific/Kiritimati"
+    second, = service.dispatch()
+    store.finish(second["execution_id"], "succeeded", clock(), 0)
+    assert store.get(first["execution_id"])["schedule_slot"] == "2026-10-25"
+    assert store.get(second["execution_id"])["schedule_slot"] == "2026-10-26"
+    settings.FOR_YOU_TIMEZONE = "Europe/London"
+    assert all(result["name"] != "for_you" for result in service.dispatch())
+
+
+def test_manual_hourly_success_survives_a_later_manual_failure(system):
+    service, store, _, _, clock = system
+    first = service.start("lastfm")
+    store.finish(first["execution_id"], "succeeded", clock(), 0)
+    second = service.start("lastfm")
+    store.finish(second["execution_id"], "failed", clock(), 1)
+    assert service.dispatch() == []
+
+
+def test_plex_history_retries_at_its_next_hour(system):
+    service, store, _, provider, clock = system
+    settings = provider.runtime()
+    settings.PLEX_URL, settings.PLEX_TOKEN = "http://plex.invalid", "secret"
+    settings.LASTFM_HOURLY_ENABLED = False
+    first, = service.dispatch()
+    store.finish(first["execution_id"], "failed", clock(), 1)
+    clock.return_value += 3599
+    assert service.dispatch() == []
+    clock.return_value += 1
+    retry, = service.dispatch()
+    assert retry["execution_id"] != first["execution_id"]
+
+
+def test_daily_failure_retries_after_five_minutes_in_the_same_slot(system):
+    service, store, _, provider, clock = system
+    settings = provider.runtime()
+    settings.FOR_YOU_ENABLED = True
+    settings.PLEX_URL, settings.PLEX_TOKEN = "http://plex.invalid", "secret"
+    settings.LASTFM_HOURLY_ENABLED = False
+    daily, = service.dispatch()
+    store.finish(daily["execution_id"], "failed", clock(), 1)
+    clock.return_value += 299
+    hourly, = service.dispatch()
+    assert hourly["name"] == "plex_history"
+    store.finish(hourly["execution_id"], "succeeded", clock(), 0)
+    clock.return_value += 1
+    retry, = service.dispatch()
+    assert retry["execution_id"] != daily["execution_id"]
+    assert store.get(retry["execution_id"])["schedule_slot"] == store.get(daily["execution_id"])["schedule_slot"]
+
+
+def test_simultaneous_dispatchers_admit_one_execution_for_the_slot(system):
+    service, _, cluster, _, _ = system
+    gate = threading.Barrier(2)
+    results = []
+
+    def dispatch():
+        gate.wait(timeout=5)
+        results.extend(service.dispatch())
+
+    workers = [threading.Thread(target=dispatch) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=5)
+    assert len(results) == len(cluster.jobs) == 1
+    assert {run_id for _, run_id, _ in cluster.launches} == {results[0]["execution_id"]}
+
+
+def test_worker_flushes_partial_output_before_recording_interruption(system):
+    service, store, _, provider, clock = system
+    execution_id = service.start("ingest")["execution_id"]
+
+    def emit(*args, **kwargs):
+        sys.stdout.write("interrupted partial line")
+        raise job_worker.Canceled
+
+    tasks = Mock()
+    tasks.run.side_effect = emit
+    assert job_worker.run(store, execution_id, "pod", provider, lambda _: tasks, clock) == 143
+    result = service.status("ingest", execution_id=execution_id)
+    assert result["status"] == "interrupted"
+    assert result["log"] == "interrupted partial line"
+
+
+def test_start_stays_inline_and_select_job_resolves_labels():
+    asyncio.run(_start_stays_inline_and_select_job_resolves_labels())
+
+
+async def _start_stays_inline_and_select_job_resolves_labels():
+    from musicmind_ui.state import UI
+
+    class State:
+        job_service = Mock()
+        job_service.start.return_value = {"execution_id": "run"}
+        job_load = AsyncMock()
+        jobs_load = AsyncMock()
+        pending_jobs = []
+        job_errors = {}
+        job_dialog_open = False
+
+        async def watch_job(self):
             if False:
                 yield
 
-        for name, label in [('ingest', 'Sync Plex Library'), ('lastfm', 'Sync Last.fm')]:
-            state = SimpleNamespace(job_load=AsyncMock(), jobs_load=AsyncMock(),
-                                    watch_job=watch_job, pending_jobs=[], job_errors={},
-                                    job_dialog_open=False)
-            with patch.object(jobs, 'start') as start:
-                async for _ in UI.start_job.fn(state, name):
-                    pass
-                start.assert_called_once_with(name)
-            self.assertFalse(state.job_dialog_open)
-            self.assertEqual(state.pending_jobs, [])
-            state.jobs_load.assert_awaited_once()
-            async for _ in UI.select_job.fn(state, name):
-                pass
-            self.assertEqual(state.selected_job_label, label)
-            self.assertTrue(state.job_dialog_open)
-
-
-class JobLabelStateTests(unittest.IsolatedAsyncioTestCase):
-    async def test_job_dialog_handlers_resolve_labels_before_starting_work(self):
-        from musicmind_ui.state import UI
-        for handler, args, label in [
-            ('select_job', ('synapse_full',), 'Synapse audio analysis'),
-            ('start_synapse_limited', (), 'Limited Synapse analysis'),
-        ]:
-            state = UI(_reflex_internal_init=True)
-            events = getattr(state, handler)(*args)
-            await anext(events)
-            self.assertTrue(state.job_dialog_open)
-            self.assertEqual(state.selected_job_label, label)
-            await events.aclose()
+    for name, label in [("ingest", "Sync Plex Library"), ("lastfm", "Sync Last.fm")]:
+        state = State()
+        State.job_service.reset_mock()
+        async for _ in UI.start_job.fn(state, name):
+            pass
+        State.job_service.start.assert_called_once_with(name)
+        assert not state.job_dialog_open
+        assert state.pending_jobs == []
+        async for _ in UI.select_job.fn(state, name):
+            pass
+        assert state.selected_job_label == label
+        assert state.job_dialog_open

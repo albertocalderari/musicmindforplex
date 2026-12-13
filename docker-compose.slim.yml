@@ -6,9 +6,6 @@
 # never typed directly into this file.
 #
 # Required:
-#   PLEX_URL        e.g. http://10.0.0.251:32400
-#   PLEX_TOKEN
-#   OPENAI_KEY
 #   MUSIC_PATH      the real folder on this host where your music
 #                   lives — see the mount note below for the one
 #                   detail that actually matters
@@ -17,11 +14,8 @@
 #   MUSICMIND_PORT  host port to expose this on (default 8787 —
 #                   change this if something else on this host
 #                   already uses 8787, e.g. an existing native install)
-#   MUSIC_LIB       your Plex library section name (default "Music")
-#   LASTFM_KEY, LASTFM_USER   leave unset to disable Last.fm features
-#   PATH_MAP_JSON   only needed if Plex reports a DIFFERENT path than
-#                   where this container sees the same files — see
-#                   the mount note below
+# Set integrations and Plex path mappings in /settings. The legacy
+# integration variables below are supported as a one-time upgrade seed.
 
 services:
   musicmind-slim:
@@ -34,10 +28,14 @@ services:
     ports:
       - "${MUSICMIND_PORT:-8787}:8787"
     environment:
-      - PLEX_URL=${PLEX_URL}
-      - PLEX_TOKEN=${PLEX_TOKEN}
+      - MUSICMIND_BASE_DIR
+      - MUSICMIND_DB_PATH
+      - MUSICMIND_SETTINGS_KEY_FILE
+      - MUSICMIND_IS_MASTER
+      - PLEX_URL=${PLEX_URL:-}
+      - PLEX_TOKEN=${PLEX_TOKEN:-}
       - MUSIC_LIB=${MUSIC_LIB:-Music}
-      - OPENAI_KEY=${OPENAI_KEY}
+      - OPENAI_KEY=${OPENAI_KEY:-}
       - LASTFM_KEY=${LASTFM_KEY:-}
       - LASTFM_USER=${LASTFM_USER:-}
       - LASTFM_HOURLY_ENABLED=${LASTFM_HOURLY_ENABLED:-true}
@@ -45,6 +43,8 @@ services:
       - FOR_YOU_ENABLED=${FOR_YOU_ENABLED:-true}
       - FOR_YOU_TIMEZONE=${FOR_YOU_TIMEZONE:-Europe/London}
       - FOR_YOU_ACCOUNT_ID=${FOR_YOU_ACCOUNT_ID:-1}
+      - FOR_YOU_MODEL=${FOR_YOU_MODEL:-gpt-4o-mini}
+      - ACOUSTID_KEY=${ACOUSTID_KEY:-}
     volumes:
       - musicmind_slim_data:/app/data
       # This app reads whatever file path Plex ITSELF reports for
@@ -56,7 +56,7 @@ services:
       # and this container run on the same physical machine -- no
       # translation needed). If the paths genuinely can't match
       # (Plex on a different host, or Windows-style paths), use
-      # PATH_MAP_JSON above instead of forcing a matching mount.
+      # a path mapping in Settings instead of forcing a matching mount.
       - ${MUSIC_PATH}:${MUSIC_PATH}:ro
     # Cap application and ASGI server logs (10MB x 3 files = 30MB max).
     logging:

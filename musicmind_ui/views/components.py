@@ -1,27 +1,38 @@
 """Shared navigation, layout, and playlist components."""
 
 import reflex as rx
-from musicmind_ui.state import LASTFM_KEY, UI
+from musicmind_ui.state import UI
 
 
 def nav():
     links = [("Playlists", "/"), ("Collection", "/stats"), ("Gaps", "/gaps")]
     admin_groups = [
-        ("WORKSPACE", [("settings", "Admin overview", "/admin"), ("brain", "Audio analysis", "/admin#synapse")]),
+        ("WORKSPACE", [("settings", "Admin overview", "/admin"), ("brain", "Audio analysis", "/admin#synapse"),
+                       ("sliders-horizontal", "Settings", "/settings")]),
         ("DIAGNOSTICS", [("search", "Playlist audit", "/playlist-audit"), ("database", "Database console", "/db"), ("flask-conical", "System tests", "/tests"), ("logs", "Logs", "/logs")]),
         ("HELP", [("book-open", "Guide", "/guide")]),
     ]
     return rx.box(
         rx.link("MUSICMIND / PLEX", href="/", class_name="nav-brand"),
         rx.hstack(
-            *[rx.link(label, href=path, class_name="nav-link") for label, path in links
-              if LASTFM_KEY or path != "/gaps"],
+            *[rx.cond(UI.lastfm_available, rx.link(label, href=path, class_name="nav-link"), rx.fragment())
+              if path == "/gaps" else rx.link(label, href=path, class_name="nav-link")
+              for label, path in links],
             rx.menu.root(
-                rx.menu.trigger(rx.button(rx.icon("settings", size=16), "Admin", rx.icon("chevron-down", size=14),
-                                          variant="ghost", class_name="nav-admin-trigger")),
+                rx.menu.trigger(rx.button(
+                    rx.icon("settings", size=16), "Admin", rx.icon("chevron-down", size=14),
+                    variant="ghost",
+                    class_name=rx.cond(
+                        UI.router.url.path == "/settings",
+                        "nav-admin-trigger settings-nav-active", "nav-admin-trigger",
+                    ),
+                )),
                 rx.menu.content(
                     *[rx.fragment(rx.text(group, class_name="admin-menu-label"),
-                                  *[rx.menu.item(rx.icon(icon, size=16), label, on_select=rx.redirect(path))
+                                  *[rx.menu.item(
+                                      rx.icon(icon, size=16), label, on_select=rx.redirect(path),
+                                      aria_current=rx.cond(UI.router.url.path == path, "page", "false"),
+                                  )
                                     for icon, label, path in entries])
                       for group, entries in admin_groups],
                     class_name="nav-admin-menu", align="end", side_offset=8)),

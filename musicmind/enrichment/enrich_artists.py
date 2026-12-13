@@ -4,20 +4,18 @@ MusicMind for Plex - Artist Metadata Enrichment
 Enriches artist records with gender, country, era, and group type via OpenAI.
 """
 
-import sqlite3
+import logging
 import json
 import sys
 import time
-from openai import OpenAI
 from datetime import datetime
-from config import DB_PATH, OPENAI_KEY
-from musicmind.config_check import check_config
 
-check_config(OPENAI_KEY=OPENAI_KEY)
+
+_log = logging.getLogger(__name__)
+
+
 
 BATCH_SIZE = 20
-
-client = OpenAI(api_key=OPENAI_KEY)
 
 
 def init_table(conn):
@@ -38,7 +36,7 @@ def init_table(conn):
     except Exception:
         pass  # column already exists (or table just created with it)
     conn.commit()
-    print("Table ready.\n")
+    _log.info("Table ready.\n")
 
 
 def get_unenriched_artists(conn):
@@ -73,7 +71,7 @@ def get_unenriched_artists(conn):
     ]
 
 
-def enrich_batch(batch):
+def enrich_batch(batch, client):
     """batch is a list of (artist, mbid) tuples."""
     lines = []
     for i, (artist, mbid) in enumerate(batch):
@@ -114,7 +112,7 @@ Artists:
     return json.loads(raw)
 
 
-def enrich_batch_with_retry(batch, max_attempts=3):
+def enrich_batch_with_retry(batch, client, max_attempts=3):
     """
     Found real (July 2026): a batch that failed outright (a genuine
     OpenAI-side 500 error, or a raw connection reset -- confirmed
@@ -130,29 +128,21 @@ def enrich_batch_with_retry(batch, max_attempts=3):
     last_error = None
     for attempt in range(max_attempts):
         try:
-            return enrich_batch(batch)
+            return enrich_batch(batch, client)
         except Exception as e:
             last_error = e
             if attempt < max_attempts - 1:
-                print(
+                _log.info(
                     f"  Batch attempt {attempt + 1} failed ({e}) — retrying in {delays[attempt]}s..."
                 )
                 time.sleep(delays[attempt])
     raise last_error
 
 
-def main():
-    test_mode = "--test" in sys.argv
-    limit = None
-    if "--limit" in sys.argv:
-        idx = sys.argv.index("--limit")
-        if idx + 1 < len(sys.argv):
-            limit = int(sys.argv[idx + 1])
+def run(conn, client, *, test_mode=False, limit=None):
+    _log.info("MusicMind for Plex - Artist Metadata Enrichment")
+    _log.info("=" * 50)
 
-    print("MusicMind for Plex - Artist Metadata Enrichment")
-    print("=" * 50)
-
-    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.execute("PRAGMA busy_timeout=60000")
     init_table(conn)
 
@@ -162,19 +152,18 @@ def main():
     if test_mode:
         artists = artists[: limit or 10]
         total = len(artists)
-        print("=" * 50)
-        print("DRY RUN — nothing will be written to the database")
-        print("=" * 50)
+        _log.info("=" * 50)
+        _log.info("DRY RUN — nothing will be written to the database")
+        _log.info("=" * 50)
     elif limit:
         artists = artists[:limit]
         total = len(artists)
-        print(f"LIMITED RUN — processing only {total} artists\n")
+        _log.info(f"LIMITED RUN — processing only {total} artists\n")
 
-    print(f"Artists to enrich: {total}\n")
+    _log.info(f"Artists to enrich: {total}\n")
 
     if total == 0:
-        print("All artists already enriched!")
-        conn.close()
+        _log.info("All artists already enriched!")
         return
 
     done = 0
@@ -183,19 +172,19 @@ def main():
     for i in range(0, total, BATCH_SIZE):
         batch = artists[i : i + BATCH_SIZE]
         try:
-            results = enrich_batch_with_retry(batch)
+            results = enrich_batch_with_retry(batch, client)
             for j, result in enumerate(results):
                 if j >= len(batch):
                     break
                 artist_name = batch[j][0]
 
                 if test_mode:
-                    print(f"  ✅ WOULD ENRICH: {artist_name}")
-                    print(f"       gender:       {result.get('gender', 'unknown')}")
-                    print(f"       country:      {result.get('country', 'unknown')}")
-                    print(f"       era:          {result.get('era', 'unknown')}")
-                    print(f"       group_type:   {result.get('group_type', 'unknown')}")
-                    print(f"       active_since: {result.get('active_since')}")
+                    _log.info(f"  ✅ WOULD ENRICH: {artist_name}")
+                    _log.info(f"       gender:       {result.get('gender', 'unknown')}")
+                    _log.info(f"       country:      {result.get('country', 'unknown')}")
+                    _log.info(f"       era:          {result.get('era', 'unknown')}")
+                    _log.info(f"       group_type:   {result.get('group_type', 'unknown')}")
+                    _log.info(f"       active_since: {result.get('active_since')}")
                     continue
 
                 # Create a full row only if one doesn't already exist
@@ -236,29 +225,28 @@ def main():
             if not test_mode:
                 conn.commit()
                 done += len(batch)
-                print(f"  {done}/{total} artists enriched")
+                _log.info(f"  {done}/{total} artists enriched")
             else:
                 done += len(batch)
 
             time.sleep(0.5)
         except Exception as e:
-            print(f"  Batch failed: {e}")
+            _log.warning("Batch failed (%s)", type(e).__name__)
             time.sleep(2)
 
     if test_mode:
-        print("\n" + "=" * 50)
-        print(f"DRY RUN COMPLETE — {done} artists checked")
-        print("Nothing was written to the database.")
-        print("=" * 50)
-        conn.close()
+        _log.info("\n" + "=" * 50)
+        _log.info(f"DRY RUN COMPLETE — {done} artists checked")
+        _log.info("Nothing was written to the database.")
+        _log.info("=" * 50)
         return
 
-    print(f"\nDone. Enriched {done} artists.")
+    _log.info(f"\nDone. Enriched {done} artists.")
 
     # Quick summary
     from musicmind.enrichment.country_aliases import get_country_aliases
 
-    print("\n=== Summary ===")
+    _log.info("\n=== Summary ===")
     for label, field, val in [
         ("Female artists", "gender", "female"),
         ("Male artists", "gender", "male"),
@@ -281,10 +269,15 @@ def main():
             count = conn.execute(
                 f"SELECT COUNT(*) FROM artist_meta WHERE {field} = ?", (val,)
             ).fetchone()[0]
-        print(f"  {label:20s}  {count}")
+        _log.info(f"  {label:20s}  {count}")
 
-    conn.close()
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("aienrich", argv=sys.argv[1:])
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

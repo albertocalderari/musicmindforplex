@@ -23,18 +23,15 @@ Usage:
     python3.12 -m musicmind.enrichment.resolve_recording_mbids             # full run
 """
 
+import logging
 import sys
-import os
 import time
-import sqlite3
 import requests
 
-from config import DB_PATH
 
-try:
-    from config import ACOUSTID_KEY
-except ImportError:
-    ACOUSTID_KEY = ""
+_log = logging.getLogger(__name__)
+
+
 
 SCORE_FLOOR = 0.90
 
@@ -93,7 +90,7 @@ def backfill_from_va_results(conn, dry_run=False):
           AND tf.recording_mbid IS NULL
     """).fetchall()
 
-    print(f"Phase 1: {len(rows)} tracks can be backfilled for free from va_results.\n")
+    _log.info(f"Phase 1: {len(rows)} tracks can be backfilled for free from va_results.\n")
 
     if dry_run or not rows:
         return len(rows)
@@ -148,7 +145,7 @@ def get_needing_lookup(conn, limit=None):
     Phase 2 candidates: tracks with a real, usable stored fingerprint
     but still no recording_mbid (after Phase 1's free backfill).
     """
-    query = f"""
+    query = """
         SELECT rating_key, fingerprint, fp_duration
         FROM track_fingerprints
         WHERE fingerprint IS NOT NULL
@@ -156,32 +153,26 @@ def get_needing_lookup(conn, limit=None):
           AND recording_mbid IS NULL
           AND (
               mbid_check_status IS NULL
-              OR mbid_checked_at < datetime('now', '-{RECHECK_AFTER_DAYS} days')
+              OR mbid_checked_at < datetime('now', ?)
           )
         ORDER BY rating_key
     """
+    params = (f"-{RECHECK_AFTER_DAYS} days",)
     if limit:
-        query += f" LIMIT {int(limit)}"
-    return conn.execute(query).fetchall()
+        query += " LIMIT ?"
+        params += (int(limit),)
+    return conn.execute(query, params).fetchall()
 
 
-def main():
-    dry_run = "--dry-run" in sys.argv
-    limit = None
-    if "--limit" in sys.argv:
-        idx = sys.argv.index("--limit")
-        if idx + 1 < len(sys.argv):
-            limit = int(sys.argv[idx + 1])
+def run(conn, acoustid_key, *, dry_run=False, limit=None):
+    _log.info("MusicMind for Plex - Recording MusicBrainz ID Backfill")
+    _log.info("=" * 55)
 
-    print("MusicMind for Plex - Recording MusicBrainz ID Backfill")
-    print("=" * 55)
-
-    if not ACOUSTID_KEY:
-        print("AcoustID key not set in config.py — skipping.")
-        print("(Get a free key at https://acoustid.org/ and set ACOUSTID_KEY.)")
+    if not acoustid_key:
+        _log.info("AcoustID key not set in config.py — skipping.")
+        _log.info("(Get a free key at https://acoustid.org/ and set ACOUSTID_KEY.)")
         return
 
-    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.execute("PRAGMA busy_timeout=60000")
     init_status_column(conn)
 
@@ -189,16 +180,14 @@ def main():
 
     rows = get_needing_lookup(conn, limit=limit)
     total = len(rows)
-    print(f"Phase 2: {total} tracks need a fresh AcoustID lookup.\n")
+    _log.info(f"Phase 2: {total} tracks need a fresh AcoustID lookup.\n")
 
     if dry_run:
-        print("DRY RUN — nothing written to the database.")
-        conn.close()
+        _log.info("DRY RUN — nothing written to the database.")
         return
 
     if total == 0:
-        print("Nothing to do.")
-        conn.close()
+        _log.info("Nothing to do.")
         return
 
     resolved = 0
@@ -206,7 +195,7 @@ def main():
     start = time.time()
 
     for i, (rk, fingerprint, duration) in enumerate(rows, 1):
-        mbid, status = get_recording_mbid(fingerprint, duration, ACOUSTID_KEY)
+        mbid, status = get_recording_mbid(fingerprint, duration, acoustid_key)
 
         if mbid:
             # Found real (July 2026): this write had zero exception
@@ -228,7 +217,7 @@ def main():
                 conn.commit()
                 resolved += 1
             except Exception as e:
-                print(
+                _log.info(
                     f"  ⚠️  DB write failed for rating_key {rk}: {e} — continuing with the rest"
                 )
                 counts[f"db_error"] = counts.get("db_error", 0) + 1
@@ -242,7 +231,7 @@ def main():
                     )
                     conn.commit()
                 except Exception as e:
-                    print(
+                    _log.info(
                         f"  ⚠️  Status write failed for rating_key {rk}: {e} — will just get rechecked next run"
                     )
             # transient failures (request_error, etc.) deliberately
@@ -258,20 +247,26 @@ def main():
         if total > 20 and i % 25 == 0:
             elapsed = time.time() - start
             eta_m = (elapsed / i) * (total - i) / 60
-            print(
+            _log.info(
                 f"  {i}/{total} checked ({resolved} resolved so far) — ETA {eta_m:.1f}m"
             )
 
         time.sleep(0.4)  # stay under AcoustID's 3 req/s rate limit
 
-    conn.close()
 
-    print(
+    _log.info(
         f"\nDone. Backfilled {backfilled} for free, resolved {resolved}/{total} via fresh lookup."
     )
     if counts:
-        print("Not resolved:", ", ".join(f"{k}={v}" for k, v in counts.items()))
+        _log.info("Not resolved: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("recordingmbid", argv=sys.argv[1:])
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

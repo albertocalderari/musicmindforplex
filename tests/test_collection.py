@@ -1,11 +1,14 @@
 """Collection data semantics, refresh behavior, and pagination."""
 import asyncio
 import sqlite3
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 
+from musicmind.application.builder import build
+from musicmind.clients.database import Database
+from musicmind.models.errors import IntegrationUnavailable
 from musicmind_ui.collection import ranked_rows, timeline_rows
 from musicmind_ui.state import UI
 
@@ -35,7 +38,7 @@ def payload():
 def test_refresh_failure_keeps_data_and_pagination_is_independent():
     async def check():
         state = UI(_reflex_internal_init=True)
-        with patch('musicmind_ui.state._legacy', return_value=payload()):
+        with patch.object(UI, 'application', Mock(stats_data=Mock(return_value=payload())), create=True):
             async for _ in state.stats_load():
                 pass
         state.stats_turn_page('artist', 1)
@@ -43,13 +46,13 @@ def test_refresh_failure_keeps_data_and_pagination_is_independent():
         assert state.stats_pages['genre'] == 0
         state.stats_turn_page('artist', 99)
         assert state.stats_ranges['artist'] == '21–25 of 25 loaded'
-        with patch('musicmind_ui.state._legacy', side_effect=RuntimeError('offline')):
+        with patch.object(UI, 'application', Mock(stats_data=Mock(side_effect=IntegrationUnavailable('offline'))), create=True):
             async for _ in state.stats_load():
                 pass
         assert state.stats_loaded and not state.stats_loading
         assert 'offline' in state.stats_error
         assert state.stats_display['total_tracks'] == '100'
-        with patch('musicmind_ui.state._legacy', return_value=payload()):
+        with patch.object(UI, 'application', Mock(stats_data=Mock(return_value=payload())), create=True):
             async for _ in state.set_stats_limit('artist', '25'):
                 pass
         assert state.stats_pages['artist'] == 0
@@ -58,8 +61,6 @@ def test_refresh_failure_keeps_data_and_pagination_is_independent():
 
 
 def test_metadata_counts_only_current_artists_and_includes_missing_gender(tmp_path):
-    from web.app import app
-    import web.app as backend
     database = tmp_path / 'stats.db'
     with sqlite3.connect(database) as conn:
         conn.executescript('''
@@ -73,8 +74,8 @@ def test_metadata_counts_only_current_artists_and_includes_missing_gender(tmp_pa
             INSERT INTO tracks VALUES ('1','Current',NULL,3,'Jazz',0), ('2','Missing',NULL,0,NULL,0);
             INSERT INTO artist_meta VALUES ('Current','1990s','US','unknown'), ('Removed','1980s','GB','male');
         ''')
-    with patch.object(backend, 'DB_PATH', str(database)), app.test_client() as client:
-        data = client.get('/stats/data').get_json()
+    app = build(Database(database), Mock(), Mock(), Mock(), Mock())
+    data = app.stats_data()
     assert data['total_itunes_dated_plays'] == 1
     assert data['itunes_listening_by_year'] == [{'year': '2020', 'plays': 1}]
     assert data['stats']['total_scrobbles'] == 1
@@ -86,7 +87,7 @@ def test_metadata_counts_only_current_artists_and_includes_missing_gender(tmp_pa
 def test_initial_failure_is_not_an_empty_success():
     async def check():
         state = UI(_reflex_internal_init=True)
-        with patch('musicmind_ui.state._legacy', side_effect=RuntimeError('offline')):
+        with patch.object(UI, 'application', Mock(stats_data=Mock(side_effect=IntegrationUnavailable('offline'))), create=True):
             async for _ in state.stats_load():
                 pass
         assert not state.stats_loaded
@@ -100,7 +101,7 @@ def test_late_response_does_not_overwrite_newer_response():
     started, release = threading.Event(), threading.Event()
     calls = 0
 
-    def fetch(*args):
+    def fetch(**limits):
         nonlocal calls
         calls += 1
         result = payload()
@@ -115,7 +116,7 @@ def test_late_response_does_not_overwrite_newer_response():
         async def load():
             async for _ in state.stats_load():
                 pass
-        with patch('musicmind_ui.state._legacy', side_effect=fetch):
+        with patch.object(UI, 'application', Mock(stats_data=fetch), create=True):
             first = asyncio.create_task(load())
             await asyncio.to_thread(started.wait, 3)
             await load()
@@ -142,7 +143,7 @@ def test_all_result_limits_keep_at_most_ten_rows_visible(limit):
         data = payload()
         data['top_artists'] = [{'artist': 'A very long artist name ' * 8, 'plays': 1000000 - i}
                                for i in range(int(limit))]
-        with patch('musicmind_ui.state._legacy', return_value=data):
+        with patch.object(UI, 'application', Mock(stats_data=Mock(return_value=data)), create=True):
             async for _ in state.set_stats_limit('artist', limit):
                 pass
         seen = []

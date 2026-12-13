@@ -1,16 +1,11 @@
-"""Shared paths rooted at the active MusicMind configuration directory."""
+"""Paths for the installed assets and tools."""
 
+from os import environ
 from pathlib import Path
 
-try:
-    from config import BASE_DIR as _CONFIG_ROOT
-except (ImportError, AttributeError):
-    _CONFIG_ROOT = None
 
-PROJECT_ROOT = (
-    Path(_CONFIG_ROOT).expanduser().resolve()
-    if _CONFIG_ROOT
-    else Path(__file__).resolve().parent.parent
-)
+PROJECT_ROOT = Path(
+    environ.get("MUSICMIND_BASE_DIR") or Path(__file__).resolve().parent.parent
+).expanduser().resolve()
 FPCALC = PROJECT_ROOT / "bin" / "fpcalc"
 MODELS_DIR = PROJECT_ROOT / "models"

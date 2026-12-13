@@ -5,12 +5,17 @@ Snapshots current genres, then appends top AI tags to each track in Plex.
 Run with --test first to preview, then --run to apply.
 """
 
-import sqlite3
+import logging
+from musicmind.clients.database import Database
 import sys
 import time
 from datetime import datetime
 from plexapi.server import PlexServer
-from config import DB_PATH, PLEX_URL, PLEX_TOKEN
+from musicmind.clients.integrations import PlexClient
+from musicmind.config import build as build_settings, guard_legacy_database, load_bootstrap
+
+
+_log = logging.getLogger(__name__)
 
 TOP_TAGS = 3
 
@@ -73,10 +78,10 @@ def get_top_tags(conn, rating_key):
 
 
 def snapshot_genres(conn, plex):
-    print("Snapshotting current Plex genres...")
+    _log.info("Snapshotting current Plex genres...")
     already = conn.execute("SELECT COUNT(*) FROM genre_snapshot").fetchone()[0]
     if already > 0:
-        print(f"  Snapshot already exists ({already} records). Skipping.\n")
+        _log.info(f"  Snapshot already exists ({already} records). Skipping.\n")
         return
 
     music = plex.library.section("Music")
@@ -99,14 +104,14 @@ def snapshot_genres(conn, plex):
                 count += 1
                 if count % 500 == 0:
                     conn.commit()
-                    print(f"  {count} tracks snapshotted...")
+                    _log.info(f"  {count} tracks snapshotted...")
 
     conn.commit()
-    print(f"  Snapshot complete: {count} tracks.\n")
+    _log.info(f"  Snapshot complete: {count} tracks.\n")
 
 
 def test_mode(conn, plex):
-    print("TEST MODE — previewing first 10 tracks\n")
+    _log.info("TEST MODE — previewing first 10 tracks\n")
     rows = conn.execute("""
         SELECT rating_key, title, artist FROM tracks
         WHERE genres_written = 0
@@ -119,18 +124,18 @@ def test_mode(conn, plex):
     for rating_key, title, artist in rows:
         tags = get_top_tags(conn, rating_key)
         if not tags:
-            print(f"  {artist} - {title}: no tags found")
+            _log.info(f"  {artist} - {title}: no tags found")
             continue
         try:
             track = plex.fetchItem(int(rating_key))
             current = [g.tag for g in track.genres]
-            print(f"  {artist} - {title}")
-            print(f"    Current : {current}")
-            print(f"    Adding  : {tags}")
-        except Exception as e:
-            print(f"  {artist} - {title}: error — {e}")
+            _log.info(f"  {artist} - {title}")
+            _log.info(f"    Current : {current}")
+            _log.info(f"    Adding  : {tags}")
+        except Exception as exc:
+            _log.info(f"  {artist} - {title}: error ({type(exc).__name__})")
 
-    print("\nRun with --run to apply to all tracks.")
+    _log.info("\nRun with --run to apply to all tracks.")
 
 
 def run_mode(conn, plex):
@@ -147,7 +152,7 @@ def run_mode(conn, plex):
     skipped = 0
     now = datetime.now().isoformat()
 
-    print(f"Writing genres to {total} tracks...\n")
+    _log.info(f"Writing genres to {total} tracks...\n")
 
     for rating_key, title, artist in rows:
         tags = get_top_tags(conn, rating_key)
@@ -171,18 +176,18 @@ def run_mode(conn, plex):
             done += 1
             if done % 100 == 0:
                 conn.commit()
-                print(f"  {done}/{total} tracks updated ({skipped} skipped)")
+                _log.info(f"  {done}/{total} tracks updated ({skipped} skipped)")
             time.sleep(0.05)
-        except Exception as e:
-            print(f"  Error on {artist} - {title}: {e}")
+        except Exception as exc:
+            _log.info(f"  Error on {artist} - {title} ({type(exc).__name__})")
             done += 1
 
     conn.commit()
-    print(f"\nDone. {done} tracks processed, {skipped} skipped (no tags).")
+    _log.info(f"\nDone. {done} tracks processed, {skipped} skipped (no tags).")
 
 
 def revert_mode(conn, plex):
-    print("REVERT MODE — restoring original genres from snapshot\n")
+    _log.info("REVERT MODE — restoring original genres from snapshot\n")
     rows = conn.execute("""
         SELECT DISTINCT rating_key FROM genre_snapshot
     """).fetchall()
@@ -212,13 +217,13 @@ def revert_mode(conn, plex):
             )
             done += 1
             if done % 100 == 0:
-                print(f"  {done}/{total} reverted")
+                _log.info(f"  {done}/{total} reverted")
             time.sleep(0.05)
-        except Exception as e:
-            print(f"  Error on {rating_key}: {e}")
+        except Exception as exc:
+            _log.info(f"  Error on {rating_key} ({type(exc).__name__})")
 
     conn.commit()
-    print(f"\nDone. {done} tracks reverted.")
+    _log.info(f"\nDone. {done} tracks reverted.")
 
 
 def init_snapshot_table(conn):
@@ -233,29 +238,38 @@ def init_snapshot_table(conn):
 
 
 def main():
+    bootstrap = load_bootstrap()
+    guard_legacy_database(bootstrap)
+    database = Database(bootstrap.db_path)
+    settings = build_settings(database, bootstrap).runtime_for_existing_database()
+    plex = PlexClient(lambda: settings, PlexServer)
+    return run(database, lambda: plex.server(settings))
+
+
+def run(db: Database, plex_factory):
     mode = sys.argv[1] if len(sys.argv) > 1 else "--test"
 
-    print("MusicMind for Plex - Write AI Genres to Plex")
-    print("=" * 50)
-    print(f"Mode: {mode}\n")
+    _log.info("MusicMind for Plex - Write AI Genres to Plex")
+    _log.info("=" * 50)
+    _log.info(f"Mode: {mode}\n")
 
-    conn = sqlite3.connect(DB_PATH)
-    init_snapshot_table(conn)
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
+    with db.connection() as conn:
+        init_snapshot_table(conn)
+        plex = plex_factory()
 
-    if mode == "--test":
-        snapshot_genres(conn, plex)
-        test_mode(conn, plex)
-    elif mode == "--run":
-        snapshot_genres(conn, plex)
-        run_mode(conn, plex)
-    elif mode == "--revert":
-        revert_mode(conn, plex)
-    else:
-        print("Usage: write_genres_to_plex.py [--test|--run|--revert]")
+        if mode == "--test":
+            snapshot_genres(conn, plex)
+            test_mode(conn, plex)
+        elif mode == "--run":
+            snapshot_genres(conn, plex)
+            run_mode(conn, plex)
+        elif mode == "--revert":
+            revert_mode(conn, plex)
+        else:
+            _log.info("Usage: write_genres_to_plex.py [--test|--run|--revert]")
 
-    conn.close()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

@@ -27,55 +27,64 @@ Usage:
     python3.12 -m musicmind.enrichment.clear_va_tags_for_retag --dry-run  # just report the count
 """
 
-import sys, os, sqlite3
+import logging
+import sys
 
-from config import DB_PATH
+from musicmind.clients.database import Database
+from musicmind.config import load_bootstrap, guard_legacy_database
+
+
+_log = logging.getLogger(__name__)
 
 
 def main():
+    bootstrap = load_bootstrap()
+    guard_legacy_database(bootstrap)
+    return run(Database(bootstrap.db_path))
+
+
+def run(db: Database):
     dry_run = "--dry-run" in sys.argv
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA busy_timeout=60000")
+    with db.connection() as conn:
+        conn.execute("PRAGMA busy_timeout=60000")
 
-    affected = conn.execute("""
-        SELECT COUNT(DISTINCT tt.rating_key)
-        FROM track_tags tt
-        JOIN tracks t ON t.rating_key = tt.rating_key
-        WHERE t.real_artist IS NOT NULL
-    """).fetchone()[0]
+        affected = conn.execute("""
+            SELECT COUNT(DISTINCT tt.rating_key)
+            FROM track_tags tt
+            JOIN tracks t ON t.rating_key = tt.rating_key
+            WHERE t.real_artist IS NOT NULL
+        """).fetchone()[0]
 
-    total_resolved = conn.execute(
-        "SELECT COUNT(*) FROM tracks WHERE real_artist IS NOT NULL"
-    ).fetchone()[0]
+        total_resolved = conn.execute(
+            "SELECT COUNT(*) FROM tracks WHERE real_artist IS NOT NULL"
+        ).fetchone()[0]
 
-    print(f"VA-resolved tracks total: {total_resolved}")
-    print(f"Of those, currently tagged (will be cleared): {affected}")
+        _log.info(f"VA-resolved tracks total: {total_resolved}")
+        _log.info(f"Of those, currently tagged (will be cleared): {affected}")
 
-    if dry_run:
-        print("\nDRY RUN — nothing changed.")
-        conn.close()
-        return
+        if dry_run:
+            _log.info("\nDRY RUN — nothing changed.")
+            return
 
-    if affected == 0:
-        print("\nNothing to clear.")
-        conn.close()
-        return
+        if affected == 0:
+            _log.info("\nNothing to clear.")
+            return
 
-    conn.execute("""
-        DELETE FROM track_tags
-        WHERE rating_key IN (
-            SELECT rating_key FROM tracks WHERE real_artist IS NOT NULL
-        )
-    """)
-    conn.commit()
-    conn.close()
+        conn.execute("""
+            DELETE FROM track_tags
+            WHERE rating_key IN (
+                SELECT rating_key FROM tracks WHERE real_artist IS NOT NULL
+            )
+        """)
+        conn.commit()
 
-    print(f"\nDone. Cleared tags for {affected} tracks.")
-    print("They'll be picked up and correctly re-tagged (using the real")
-    print("artist name) the next time tag_tracks.py runs — either")
-    print("via the admin button or the next Full Sync.")
+    _log.info(f"\nDone. Cleared tags for {affected} tracks.")
+    _log.info("They'll be picked up and correctly re-tagged (using the real")
+    _log.info("artist name) the next time tag_tracks.py runs — either")
+    _log.info("via the admin button or the next Full Sync.")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

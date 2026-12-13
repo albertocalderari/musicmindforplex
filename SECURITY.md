@@ -48,15 +48,16 @@ That said, real vulnerability classes worth reporting include:
 
 ## Known Security-Relevant Notes
 
-- `config.py` contains real credentials (Plex token, OpenAI key,
-  Last.fm key). It is gitignored by default — never commit it.
+- Settings credentials are encrypted in SQLite. Keep the settings key for
+  restores and protect it separately when using `MUSICMIND_SETTINGS_KEY_FILE`.
+  Legacy `config.py` and environment files can retain credentials after import.
 - The app has no authentication of its own. It's designed to run on
   a trusted local network. If you expose it to the internet (e.g. via
-  a reverse proxy or tunnel), put your own authentication in front of
-  it.
+  a reverse proxy or tunnel), protect the entire app with authentication,
+  including Reflex events and HTTP endpoints.
 - The DB Console (`/db`) allows arbitrary SELECT queries against your
-  local database. It does not allow INSERT/UPDATE/DELETE, but treat
-  it as sensitive if you ever expose the app beyond your own network.
+  local database, with the settings table excluded. Treat it as sensitive
+  if you expose the app beyond your own network.
 
 ## Non-Security Bugs
 

@@ -12,17 +12,19 @@ No API key required — MusicBrainz only requires a descriptive
 User-Agent and a max of 1 request/second.
 """
 
+import logging
 import sys
-import os
 
-import sqlite3
 import time
 import urllib.request
 import urllib.parse
 import urllib.error
 import json
 from datetime import datetime
-from config import DB_PATH
+
+
+_log = logging.getLogger(__name__)
+
 
 MB_BASE = "https://musicbrainz.org/ws/2"
 USER_AGENT = "MusicMindForPlex/1.0 (https://github.com/earthmonkey419/musicmindforplex)"
@@ -196,17 +198,17 @@ def enrich(conn, test_mode=False, limit=None):
     if test_mode:
         artists = artists[: limit or 10]
         total = len(artists)
-        print("=" * 40)
-        print("DRY RUN — nothing will be written to the database")
-        print("=" * 40)
+        _log.info("=" * 40)
+        _log.info("DRY RUN — nothing will be written to the database")
+        _log.info("=" * 40)
     elif limit:
         artists = artists[:limit]
         total = len(artists)
-        print(f"LIMITED RUN — processing only {total} artists\n")
+        _log.info(f"LIMITED RUN — processing only {total} artists\n")
 
-    print(f"MusicMind for Plex - MusicBrainz Artist Enrichment")
-    print("=" * 40)
-    print(f"Found {total} {'test ' if test_mode else ''}artists to check.\n")
+    _log.info(f"MusicMind for Plex - MusicBrainz Artist Enrichment")
+    _log.info("=" * 40)
+    _log.info(f"Found {total} {'test ' if test_mode else ''}artists to check.\n")
 
     matched = 0
     unmatched = 0
@@ -217,7 +219,7 @@ def enrich(conn, test_mode=False, limit=None):
             result = search_artist(artist)
         except MBRequestError as e:
             failed += 1
-            print(
+            _log.info(
                 f"  \u26a0\ufe0f Search request failed for '{artist}' after retries ({e}) -- will retry next run, not marked unmatched"
             )
             time.sleep(REQUEST_DELAY)
@@ -229,7 +231,7 @@ def enrich(conn, test_mode=False, limit=None):
         if not result or score < CONFIDENCE_THRESHOLD:
             unmatched += 1
             if test_mode:
-                print(f"  ⚠️ WOULD SKIP (low confidence): {artist} (score: {score})")
+                _log.info(f"  ⚠️ WOULD SKIP (low confidence): {artist} (score: {score})")
             else:
                 conn.execute(
                     """
@@ -239,7 +241,7 @@ def enrich(conn, test_mode=False, limit=None):
                     (artist, score, datetime.now().isoformat()),
                 )
                 conn.commit()
-                print(f"  ⚠️ SKIPPED (low confidence): {artist} (score: {score})")
+                _log.info(f"  ⚠️ SKIPPED (low confidence): {artist} (score: {score})")
             continue
 
         mbid = result.get("id")
@@ -247,7 +249,7 @@ def enrich(conn, test_mode=False, limit=None):
             details = lookup_artist(mbid)
         except MBRequestError as e:
             failed += 1
-            print(
+            _log.info(
                 f"  \u26a0\ufe0f Lookup request failed for {mbid} after retries ({e}) -- will retry next run, not marked unmatched"
             )
             time.sleep(REQUEST_DELAY)
@@ -257,7 +259,7 @@ def enrich(conn, test_mode=False, limit=None):
         if not details:
             unmatched += 1
             if test_mode:
-                print(f"  ⚠️ WOULD SKIP (lookup failed): {artist}")
+                _log.info(f"  ⚠️ WOULD SKIP (lookup failed): {artist}")
             else:
                 conn.execute(
                     """
@@ -291,11 +293,11 @@ def enrich(conn, test_mode=False, limit=None):
         matched += 1
 
         if test_mode:
-            print(f"  ✅ WOULD MATCH: {artist}")
-            print(f"       mbid:    {mbid}")
-            print(f"       score:   {score}")
-            print(f"       country: {country}")
-            print(f"       gender:  {gender}")
+            _log.info(f"  ✅ WOULD MATCH: {artist}")
+            _log.info(f"       mbid:    {mbid}")
+            _log.info(f"       score:   {score}")
+            _log.info(f"       country: {country}")
+            _log.info(f"       gender:  {gender}")
         else:
             now = datetime.now().isoformat()
             conn.execute(
@@ -309,36 +311,34 @@ def enrich(conn, test_mode=False, limit=None):
             conn.commit()
 
             if i % 25 == 0:
-                print(
+                _log.info(
                     f"  {i}/{total} checked... ({matched} matched, {unmatched} unmatched)"
                 )
 
     if test_mode:
-        print("\n" + "=" * 40)
-        print(
+        _log.info("\n" + "=" * 40)
+        _log.info(
             f"DRY RUN COMPLETE — {matched} would match, {unmatched} would be unmatched"
         )
-        print("Nothing was written to the database.")
-        print("=" * 40)
+        _log.info("Nothing was written to the database.")
+        _log.info("=" * 40)
     else:
-        print(
+        _log.info(
             f"\nDone. {matched} artists enriched via MusicBrainz, {unmatched} unmatched (fallback to AI)."
         )
-        print(f"Database: {DB_PATH}")
+
+
+def run(conn, *, test_mode=False, limit=None):
+    conn.execute("PRAGMA busy_timeout=60000")
+    enrich(conn, test_mode=test_mode, limit=limit)
 
 
 def main():
-    test_mode = "--test" in sys.argv
-    limit = None
-    if "--limit" in sys.argv:
-        idx = sys.argv.index("--limit")
-        if idx + 1 < len(sys.argv):
-            limit = int(sys.argv[idx + 1])
-    conn = sqlite3.connect(DB_PATH, timeout=60)
-    conn.execute("PRAGMA busy_timeout=60000")
-    enrich(conn, test_mode=test_mode, limit=limit)
-    conn.close()
+    from musicmind.job_runtime import run_local
+
+    return run_local("mbenrich", argv=sys.argv[1:])
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

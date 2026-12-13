@@ -4,14 +4,12 @@ All notable changes to MusicMind for Plex are documented here.
 
 ## [Unreleased]
 
-### Compatibility
+### Changed
 
-- The package reorganization keeps root-level launchers for previous script names,
-  so existing cron jobs and direct commands continue to work. No database migration
-  is needed for this code reorganization.
+- Use package commands for maintenance and cron jobs. For example, replace
+  `python lastfm_sync.py` with `python -m musicmind.lastfm.sync`.
+- Use `musicmind serve` for the web interface and `make install` for local dependencies.
 - `musicmind db init` uses a shared schema initializer without contacting Plex.
-- `make install-full` installs the `full` optional dependency set; `make install`
-  continues to install `slim` by default.
 
 
 ## [3.1.1] — 2026-11-09

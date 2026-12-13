@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 """
 MusicMind for Plex - Listening Context Analysis
@@ -7,12 +8,11 @@ Builds context-aware playlists from Last.fm scrobble history:
   3. Often Together  - tracks that appear in the same listening session
 """
 
-import sqlite3
-from plexapi.server import PlexServer
-from config import DB_PATH, PLEX_URL, PLEX_TOKEN
-from musicmind.config_check import check_config
+import logging
 
-check_config(PLEX_URL=PLEX_URL, PLEX_TOKEN=PLEX_TOKEN)
+
+_log = logging.getLogger(__name__)
+
 
 SESSION_GAP = 1800  # 30 minutes in seconds
 
@@ -38,11 +38,11 @@ def init_tables(conn):
         )
     """)
     conn.commit()
-    print("Tables ready.\n")
+    _log.info("Tables ready.\n")
 
 
 def build_sessions(conn):
-    print("Building listening sessions...")
+    _log.info("Building listening sessions...")
     conn.execute("DELETE FROM track_sessions")
     conn.execute("DELETE FROM track_cooccurrence")
     conn.commit()
@@ -71,7 +71,7 @@ def build_sessions(conn):
     if current:
         sessions.append((session_id, current))
 
-    print(f"Found {len(sessions)} listening sessions.\n")
+    _log.info(f"Found {len(sessions)} listening sessions.\n")
 
     # Insert into track_sessions
     for sid, tracks in sessions:
@@ -90,7 +90,7 @@ def build_sessions(conn):
     )
 
     # Build co-occurrence counts
-    print("Building co-occurrence matrix...")
+    _log.info("Building co-occurrence matrix...")
     done = 0
     for sid, tracks in sessions:
         keys = list(set(rk for rk, ts in tracks))
@@ -114,11 +114,11 @@ def build_sessions(conn):
         done += 1
         if done % 1000 == 0:
             conn.commit()
-            print(f"  {done}/{len(sessions)} sessions processed")
+            _log.info(f"  {done}/{len(sessions)} sessions processed")
 
     conn.commit()
     total_pairs = conn.execute("SELECT COUNT(*) FROM track_cooccurrence").fetchone()[0]
-    print(f"Co-occurrence matrix built: {total_pairs} track pairs.\n")
+    _log.info(f"Co-occurrence matrix built: {total_pairs} track pairs.\n")
 
 
 def get_afternoon_tracks(conn, limit=30):
@@ -180,17 +180,16 @@ def get_often_together_tracks(conn, limit=30):
     return results
 
 
-def create_plex_playlist(name, rating_keys):
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
+def create_plex_playlist(plex, name, rating_keys):
     tracks = []
     for rk in rating_keys:
         try:
             tracks.append(plex.fetchItem(int(rk)))
         except Exception as e:
-            print(f"  Warning: could not fetch {rk}: {e}")
+            _log.warning("Could not fetch track %s (%s)", rk, type(e).__name__)
 
     if not tracks:
-        print(f"  No tracks fetched for '{name}'")
+        _log.info(f"  No tracks fetched for '{name}'")
         return 0
 
     for pl in plex.playlists():
@@ -201,44 +200,49 @@ def create_plex_playlist(name, rating_keys):
     return len(tracks)
 
 
-def main():
-    print("MusicMind for Plex - Listening Context Analysis")
-    print("=" * 50)
+def run(conn, plex):
+    _log.info("MusicMind for Plex - Listening Context Analysis")
+    _log.info("=" * 50)
 
-    conn = sqlite3.connect(DB_PATH, timeout=30)
     init_tables(conn)
     build_sessions(conn)
 
-    print("=" * 50)
-    print("Generating context playlists...\n")
+    _log.info("=" * 50)
+    _log.info("Generating context playlists...\n")
 
     # 1. Your Afternoon
-    print("1. Your Afternoon (1-5pm)...")
+    _log.info("1. Your Afternoon (1-5pm)...")
     afternoon = get_afternoon_tracks(conn)
     for row in afternoon[:5]:
-        print(f"   {row[3]}x  {row[2]} - {row[1]}")
-    count = create_plex_playlist("🌞 Your Afternoon", [r[0] for r in afternoon])
-    print(f"   → Created in Plex with {count} tracks\n")
+        _log.info(f"   {row[3]}x  {row[2]} - {row[1]}")
+    count = create_plex_playlist(plex, "🌞 Your Afternoon", [r[0] for r in afternoon])
+    _log.info(f"   → Created in Plex with {count} tracks\n")
 
     # 2. Weekend Flow
-    print("2. Weekend Flow (Sat/Sun)...")
+    _log.info("2. Weekend Flow (Sat/Sun)...")
     weekend = get_weekend_tracks(conn)
     for row in weekend[:5]:
-        print(f"   {row[3]}x  {row[2]} - {row[1]}")
-    count = create_plex_playlist("🎉 Weekend Flow", [r[0] for r in weekend])
-    print(f"   → Created in Plex with {count} tracks\n")
+        _log.info(f"   {row[3]}x  {row[2]} - {row[1]}")
+    count = create_plex_playlist(plex, "🎉 Weekend Flow", [r[0] for r in weekend])
+    _log.info(f"   → Created in Plex with {count} tracks\n")
 
     # 3. Often Together
-    print("3. Often Played Together...")
+    _log.info("3. Often Played Together...")
     together = get_often_together_tracks(conn)
     for row in together[:5]:
-        print(f"   {row[2]} - {row[1]}")
-    count = create_plex_playlist("🔗 Often Together", [r[0] for r in together])
-    print(f"   → Created in Plex with {count} tracks\n")
+        _log.info(f"   {row[2]} - {row[1]}")
+    count = create_plex_playlist(plex, "🔗 Often Together", [r[0] for r in together])
+    _log.info(f"   → Created in Plex with {count} tracks\n")
 
-    conn.close()
-    print("Done. Check Plexamp for your new playlists.")
+    _log.info("Done. Check Plexamp for your new playlists.")
+
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("context")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

@@ -8,78 +8,40 @@ only removing *that* entry can revoke it.
 
 Needs: plexapi and requests (both already required by MusicMind)
 
-Usage (from the app folder):
-    python3.12 -m musicmind.plex.auth            # prints the token
-    python3.12 -m musicmind.plex.auth --write    # also updates PLEX_TOKEN in config.py
-                                            # and/or .env if they exist
-Backups are saved as <file>.bak-<timestamp> (git-ignored).
-Then restart the app:  PM2: sudo pm2 restart musicmind
-                       Docker: set PLEX_TOKEN in your stack/.env and RECREATE the
-                       container (a plain restart keeps the old generated config.py)
+Usage:
+    python -m musicmind.plex.auth           # prints the token for Settings
+    python -m musicmind.plex.auth --write   # stores the token in MusicMind
 """
 
+import logging
 import argparse
-import os
 import re
-import shutil
 import sys
-import time
 import uuid
+
+
+_log = logging.getLogger(__name__)
+
 
 APP_NAME = "MusicMind"
 
-# config.py, either style:  PLEX_TOKEN = "abc"   or
-#                           PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "abc")
-_PY_ENVGET = re.compile(
-    r'^(PLEX_TOKEN\s*=\s*os\.environ\.get\(\s*["\']PLEX_TOKEN["\']\s*,\s*)(["\']).*?\2',
-    re.M,
-)
-_PY_PLAIN = re.compile(r'^(PLEX_TOKEN\s*=\s*)(["\']).*?\2', re.M)
-# .env:  PLEX_TOKEN=abc
-_ENV_LINE = re.compile(r"^(PLEX_TOKEN\s*=\s*).*$", re.M)
-
-
-def update_file(path, token, kind):
-    """Rewrite PLEX_TOKEN in `path` (kind: 'py' or 'env'), saving a
-    timestamped, git-ignored backup first. Returns a status string."""
-    if not os.path.exists(path):
-        return "missing"
-    with open(path, encoding="utf-8") as f:
-        src = f.read()
-    if kind == "env":
-        pattern, repl = _ENV_LINE, (lambda m: f"{m.group(1)}{token}")
-    elif _PY_ENVGET.search(src):
-        pattern, repl = _PY_ENVGET, (lambda m: f'{m.group(1)}"{token}"')
-    else:
-        pattern, repl = _PY_PLAIN, (lambda m: f'{m.group(1)}"{token}"')
-    if not pattern.search(src):
-        return "no PLEX_TOKEN line"
+def verify(token, url):
+    if not url:
+        return None, "Set a Plex server URL in Settings to verify the token."
     try:
-        shutil.copyfile(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(pattern.sub(repl, src, count=1))
-    except OSError as e:
-        return f"FAILED ({type(e).__name__}: {e.strerror or e}) -- try again with sudo"
-    return "updated"
-
-
-def verify(token):
-    """Try the token against the PLEX_URL this app is configured with."""
-    try:
-        sys.path.insert(0, os.getcwd())
-        import config
         import requests
 
-        r = requests.get(
-            config.PLEX_URL.rstrip("/") + "/library/sections",
+        response = requests.get(
+            url.rstrip("/") + "/library/sections",
             headers={"X-Plex-Token": token},
             timeout=8,
+            allow_redirects=False,
         )
-        if r.status_code == 200:
-            return True, f"Plex at {config.PLEX_URL} accepted the new token."
-        return False, f"Plex at {config.PLEX_URL} answered HTTP {r.status_code}."
-    except Exception as e:
-        return None, f"Couldn't verify against Plex ({type(e).__name__}); that's okay."
+        if response.status_code == 200:
+            return True, "Plex accepted the new token."
+        return False, f"Plex answered HTTP {response.status_code}."
+    except requests.RequestException:
+        return None, "Plex was unreachable during verification."
 
 
 def main():
@@ -89,7 +51,7 @@ def main():
     ap.add_argument(
         "--write",
         action="store_true",
-        help="update PLEX_TOKEN in config.py and/or .env (timestamped backups)",
+        help="store the token in MusicMind settings",
     )
     ap.add_argument(
         "--timeout",
@@ -103,7 +65,7 @@ def main():
         import plexapi
         from plexapi.myplex import MyPlexPinLogin
     except ImportError:
-        print(
+        _log.info(
             "plexapi isn't installed here. Try: sudo python3.12 -m pip install plexapi requests --break-system-packages"
         )
         return 1
@@ -117,52 +79,59 @@ def main():
         }
     )
     login = MyPlexPinLogin(headers=headers, oauth=True)
-    print("\nOpen this link in any browser, sign in to Plex, and approve:\n")
-    print("  " + login.oauthUrl() + "\n")
-    print(f"Waiting up to {args.timeout}s...")
+    _log.info("\nOpen this link in any browser, sign in to Plex, and approve:\n")
+    try:
+        with open("/dev/tty", "w", encoding="utf-8") as terminal:
+            terminal.write(f"{login.oauthUrl()}\n")
+    except OSError:
+        _log.error("Plex authorization requires an interactive terminal.")
+        return 1
+    _log.info(f"Waiting up to {args.timeout}s...")
     login.run(timeout=args.timeout)
     login.waitForLogin()
     token = login.token
     if not token:
-        print("\nNo approval received (expired or cancelled). Run it again.")
+        _log.info("\nNo approval received (expired or cancelled). Run it again.")
         return 1
 
-    ok, msg = verify(token)
-    print("\n" + msg)
-    if ok is False:
-        print("Not saving a token Plex just rejected.")
-        return 1
+    from musicmind.clients.database import Database
+    from musicmind.config import build as build_settings, guard_legacy_database, load_bootstrap
+    from musicmind.models.settings import SettingsError
 
-    if args.write:
-        results = {
-            p: update_file(p, token, k)
-            for p, k in (("config.py", "py"), (".env", "env"))
-        }
-        for p, status in results.items():
-            if status != "missing":
-                print(f"  {p}: {status}")
-        if "updated" in results.values():
-            print("Old file(s) kept as <name>.bak-<timestamp>.")
-            print(
-                "Docker/Portainer: config.py is generated from the PLEX_TOKEN variable, "
-                "so update the variable there too and recreate the container."
-            )
-        if "updated" not in results.values():
-            print("Nothing was updated. Set it yourself:")
-            print(f"  PLEX_TOKEN={token}")
-    else:
-        print(
-            "\nYour token (put it in config.py, .env, or your Docker/Portainer variable):\n"
-        )
-        print(f"  PLEX_TOKEN={token}")
-    print(
+    try:
+        bootstrap = load_bootstrap()
+        guard_legacy_database(bootstrap)
+        settings = build_settings(Database(bootstrap.db_path), bootstrap)
+        if args.write:
+            settings.initialize()
+            view = settings.view()
+            url = view.values["PLEX_URL"]
+        else:
+            url = settings.runtime_for_existing_database().PLEX_URL
+
+        ok, msg = verify(token, url)
+        _log.info("\n" + msg)
+        if ok is False:
+            return 1
+        if args.write:
+            settings.update(view.revision, {}, {"PLEX_TOKEN": token})
+            _log.info("Plex token saved.")
+        else:
+            try:
+                with open("/dev/tty", "w", encoding="utf-8") as terminal:
+                    terminal.write(f"\nEnter this token in MusicMind Settings:\n{token}\n")
+            except OSError:
+                _log.error("The terminal is unavailable. Run again with --write to save the token.")
+                return 1
+    except SettingsError as exc:
+        _log.error(exc)
+        return 1
+    _log.info(
         f'\nIn Plex it appears as a device named "{APP_NAME}" -- don\'t remove that entry.'
-    )
-    print(
-        "Then restart the app (PM2: sudo pm2 restart musicmind | Docker: recreate the container)."
     )
     return 0
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     sys.exit(main())

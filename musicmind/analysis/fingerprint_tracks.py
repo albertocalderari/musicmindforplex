@@ -20,27 +20,20 @@ Usage:
     python3.12 -m musicmind.analysis.fingerprint_tracks --limit 30   # test on a sample first
 """
 
+import logging
 import sys
 import os
 import json
 import time
-import sqlite3
 import subprocess
 import shutil
 import tempfile
 
-from config import PLEX_URL, PLEX_TOKEN, DB_PATH
-from musicmind.config_check import check_config
 from musicmind.paths import FPCALC
 
-check_config(PLEX_URL=PLEX_URL, PLEX_TOKEN=PLEX_TOKEN)
 
-try:
-    from config import PATH_MAP
-except ImportError:
-    PATH_MAP = {}
+_log = logging.getLogger(__name__)
 
-from plexapi.server import PlexServer
 
 FPCALC = str(FPCALC)
 FFMPEG = shutil.which(
@@ -48,13 +41,13 @@ FFMPEG = shutil.which(
 )  # None if not installed — fallback becomes a graceful no-op
 
 
-def translate_path(p):
+def translate_path(p, path_map):
     """Translate a Plex-reported path to a locally-readable one via PATH_MAP."""
     if not p:
         return p
-    for src in sorted(PATH_MAP, key=len, reverse=True):
+    for src in sorted(path_map, key=len, reverse=True):
         if p.startswith(src):
-            p = PATH_MAP[src] + p[len(src) :]
+            p = path_map[src] + p[len(src) :]
             break
     if "\\" in p:
         p = p.replace("\\", "/")
@@ -172,18 +165,12 @@ def run_fpcalc_with_transcode_fallback(filepath, timeout=60):
             os.remove(tmp_path)
 
 
-def main():
-    limit = None
-    if "--limit" in sys.argv:
-        limit = int(sys.argv[sys.argv.index("--limit") + 1])
+def run(conn, plex, path_map, *, limit=None):
+    _log.info("MusicMind for Plex - Acoustic Fingerprinting")
+    _log.info("=" * 50)
+    _log.info("Connecting to Plex...")
+    _log.info(f"Connected to: {plex.friendlyName}\n")
 
-    print("MusicMind for Plex - Acoustic Fingerprinting")
-    print("=" * 50)
-    print("Connecting to Plex...")
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
-    print(f"Connected to: {plex.friendlyName}\n")
-
-    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.execute("PRAGMA busy_timeout=60000")
     init_table(conn)
 
@@ -191,10 +178,9 @@ def main():
     if limit:
         rows = rows[:limit]
     total = len(rows)
-    print(f"Tracks to fingerprint: {total}\n")
+    _log.info(f"Tracks to fingerprint: {total}\n")
     if total == 0:
-        print("Nothing to do — every track already has a fingerprint.")
-        conn.close()
+        _log.info("Nothing to do — every track already has a fingerprint.")
         return
 
     ok = 0
@@ -209,7 +195,7 @@ def main():
                 time.sleep(15)  # one retry on transient Plex hiccup
                 item = plex.fetchItem(int(rk))
 
-            filepath = translate_path(item.media[0].parts[0].file)
+            filepath = translate_path(item.media[0].parts[0].file, path_map)
 
             fp, fp_err, used_fallback = run_fpcalc_with_transcode_fallback(filepath)
             if fp is None:
@@ -229,7 +215,7 @@ def main():
             elapsed = time.time() - start
             eta_m = (elapsed / i) * (total - i) / 60
             fallback_flag = " [transcode fallback]" if used_fallback else ""
-            print(f"[{i}/{total}] OK    {title}{fallback_flag}  (ETA {eta_m:.1f}m)")
+            _log.info(f"[{i}/{total}] OK    {title}{fallback_flag}  (ETA {eta_m:.1f}m)")
 
         except Exception as e:
             conn.execute(
@@ -241,13 +227,19 @@ def main():
             )
             conn.commit()
             errors += 1
-            print(f"[{i}/{total}] ERROR {title}: {str(e)[:80]}")
+            _log.warning("[%s/%s] Could not fingerprint %s (%s)", i, total, title, type(e).__name__)
 
-    conn.close()
-    print("\n" + "=" * 50)
-    print(f"Done. {ok} fingerprinted, {errors} errors.")
-    print("=" * 50)
+    _log.info("\n" + "=" * 50)
+    _log.info(f"Done. {ok} fingerprinted, {errors} errors.")
+    _log.info("=" * 50)
+
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("fingerprint", argv=sys.argv[1:])
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

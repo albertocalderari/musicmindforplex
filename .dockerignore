@@ -1,5 +1,6 @@
 # Never bake real credentials or personal data into the image
-config.py
+/config.py
+*.settings.key
 *.bak-*
 *.db
 *.db-wal

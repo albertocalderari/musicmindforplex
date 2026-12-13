@@ -5,19 +5,17 @@ Finds artists you scrobble heavily but don't have in Plex.
 Categorizes them via OpenAI into actionable buckets.
 """
 
-import sqlite3
+import logging
 import json
 import time
-from openai import OpenAI
-from config import DB_PATH, OPENAI_KEY
-from musicmind.config_check import check_config
 
-check_config(OPENAI_KEY=OPENAI_KEY)
+
+_log = logging.getLogger(__name__)
+
+
 
 MIN_SCROBBLES = 50
 BATCH_SIZE = 20
-
-client = OpenAI(api_key=OPENAI_KEY)
 
 
 # Found real (August 2026): several confirmed, real mismatches between
@@ -101,7 +99,7 @@ def cleanup_acquired(conn):
 
     conn.commit()
     if deleted:
-        print(f"Removed {deleted} artists now in library.\n")
+        _log.info(f"Removed {deleted} artists now in library.\n")
 
 
 def get_gap_artists(conn):
@@ -146,7 +144,7 @@ def get_uncategorized(conn, artists):
     return [a for a in artists if a[0] not in existing]
 
 
-def categorize_batch(batch):
+def categorize_batch(batch, client):
     artist_list = "\n".join(f"{i + 1}. {a[0]}" for i, a in enumerate(batch))
     response = client.chat.completions.create(
         model="gpt-4o-mini",
@@ -175,21 +173,21 @@ Artists:
     return json.loads(raw)
 
 
-def run_categorization(conn, artists):
+def run_categorization(conn, artists, client):
     uncategorized = get_uncategorized(conn, artists)
     total = len(uncategorized)
 
     if total == 0:
-        print("All artists already categorized.")
+        _log.info("All artists already categorized.")
         return
 
-    print(f"Categorizing {total} artists in batches of {BATCH_SIZE}...\n")
+    _log.info(f"Categorizing {total} artists in batches of {BATCH_SIZE}...\n")
     done = 0
 
     for i in range(0, total, BATCH_SIZE):
         batch = uncategorized[i : i + BATCH_SIZE]
         try:
-            results = categorize_batch(batch)
+            results = categorize_batch(batch, client)
             from datetime import datetime
 
             now = datetime.now().isoformat()
@@ -207,17 +205,17 @@ def run_categorization(conn, artists):
                 )
             conn.commit()
             done += len(batch)
-            print(f"  {done}/{total} categorized")
+            _log.info(f"  {done}/{total} categorized")
             time.sleep(0.5)
         except Exception as e:
-            print(f"  Batch failed: {e}")
+            _log.warning("Batch failed (%s)", type(e).__name__)
             time.sleep(2)
 
 
 def print_report(conn):
-    print("\n" + "=" * 50)
-    print("LAST.FM GAP REPORT")
-    print("=" * 50)
+    _log.info("\n" + "=" * 50)
+    _log.info("LAST.FM GAP REPORT")
+    _log.info("=" * 50)
 
     categories = [
         ("worth_acquiring", "🎵 Worth Acquiring"),
@@ -239,28 +237,33 @@ def print_report(conn):
         if not rows:
             continue
 
-        print(f"\n{cat_label} ({len(rows)} artists):")
+        _log.info(f"\n{cat_label} ({len(rows)} artists):")
         for artist, scrobbles in rows:
-            print(f"  {scrobbles:5d}x  {artist}")
+            _log.info(f"  {scrobbles:5d}x  {artist}")
+
+
+def run(conn, client):
+    _log.info("MusicMind for Plex - Last.fm Gap Analysis")
+    _log.info("=" * 40)
+
+    init_table(conn)
+
+    _log.info(f"Finding artists with {MIN_SCROBBLES}+ scrobbles not in Plex...\n")
+    cleanup_acquired(conn)
+    artists = get_gap_artists(conn)
+    _log.info(f"Found {len(artists)} gap artists.\n")
+
+    run_categorization(conn, artists, client)
+    print_report(conn)
+    _log.info("\nDone.")
 
 
 def main():
-    print("MusicMind for Plex - Last.fm Gap Analysis")
-    print("=" * 40)
+    from musicmind.job_runtime import run_local
 
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    init_table(conn)
-
-    print(f"Finding artists with {MIN_SCROBBLES}+ scrobbles not in Plex...\n")
-    cleanup_acquired(conn)
-    artists = get_gap_artists(conn)
-    print(f"Found {len(artists)} gap artists.\n")
-
-    run_categorization(conn, artists)
-    print_report(conn)
-    conn.close()
-    print("\nDone.")
+    return run_local("gaps")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

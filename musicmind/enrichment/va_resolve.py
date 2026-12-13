@@ -18,52 +18,33 @@ Usage:
     python3.12 -m musicmind.enrichment.va_resolve --limit 30   # test on a small sample first
 """
 
+import logging
 import sys
-import os
 import json
 import time
-import sqlite3
 import subprocess
 from collections import Counter
 
-from config import PLEX_URL, PLEX_TOKEN, DB_PATH
 from musicmind.paths import FPCALC
 
-try:
-    from config import PATH_MAP
-except ImportError:
-    PATH_MAP = {}
-
-try:
-    from config import ACOUSTID_KEY
-except ImportError:
-    # Found real (July 2026): ACOUSTID_KEY is missing from
-    # config.example.py entirely, meaning a fresh install's config.py
-    # may not have this attribute at all -- without this fallback,
-    # the plain `from config import ACOUSTID_KEY` above would raise
-    # ImportError immediately, crashing this script's exit code, and
-    # since this now runs as part of the automatic Full Sync
-    # pipeline, that would kill the ENTIRE pipeline at this step --
-    # Last.fm sync, enrichment, tagging, and Synapse would never run
-    # for that pass. Same defensive pattern already used for
-    # PATH_MAP just above.
-    ACOUSTID_KEY = ""
 
 import requests
-from plexapi.server import PlexServer
+
+
+_log = logging.getLogger(__name__)
 
 FPCALC = str(FPCALC)
 SCORE_FLOOR = 0.90
 PLACEHOLDER_ARTISTS = ("Various Artists", "VA", "Unknown Artist")
 
 
-def translate_path(p):
+def translate_path(p, path_map):
     """Translate a Plex-reported path to a locally-readable one via PATH_MAP."""
     if not p:
         return p
-    for src in sorted(PATH_MAP, key=len, reverse=True):
+    for src in sorted(path_map, key=len, reverse=True):
         if p.startswith(src):
-            p = PATH_MAP[src] + p[len(src) :]
+            p = path_map[src] + p[len(src) :]
             break
     if "\\" in p:
         p = p.replace("\\", "/")
@@ -89,7 +70,7 @@ def init_table(conn):
     conn.commit()
 
 
-def resolve(fp_json, lib_title):
+def resolve(fp_json, lib_title, acoustid_key):
     """
     Looks up a fingerprint against AcoustID and picks the most likely
     real artist. Prefers plurality among recordings whose title matches
@@ -99,7 +80,7 @@ def resolve(fp_json, lib_title):
     r = requests.post(
         "https://api.acoustid.org/v2/lookup",
         data={
-            "client": ACOUSTID_KEY,
+            "client": acoustid_key,
             "meta": "recordings",
             "duration": int(fp_json["duration"]),
             "fingerprint": fp_json["fingerprint"],
@@ -167,30 +148,24 @@ def get_unresolved(conn):
     return rows
 
 
-def main():
-    limit = None
-    if "--limit" in sys.argv:
-        limit = int(sys.argv[sys.argv.index("--limit") + 1])
+def run(conn, plex, path_map, acoustid_key, *, limit=None):
+    _log.info("MusicMind for Plex - Various Artists Resolution")
+    _log.info("=" * 50)
 
-    print("MusicMind for Plex - Various Artists Resolution")
-    print("=" * 50)
-
-    if not ACOUSTID_KEY:
+    if not acoustid_key:
         # Same graceful pattern already proven in sync.py for
         # its own optional credentials -- exits cleanly (code 0), not
         # a crash, so Full Sync's pipeline correctly proceeds to the
         # next step instead of dying here.
-        print("AcoustID key not set in config.py — skipping VA resolution.")
-        print(
+        _log.info("AcoustID key not set in config.py — skipping VA resolution.")
+        _log.info(
             "(This is optional. Get a free key at https://acoustid.org/ and set ACOUSTID_KEY.)"
         )
         return
 
-    print("Connecting to Plex...")
-    plex = PlexServer(PLEX_URL, PLEX_TOKEN)
-    print(f"Connected to: {plex.friendlyName}\n")
+    _log.info("Connecting to Plex...")
+    _log.info(f"Connected to: {plex.friendlyName}\n")
 
-    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.execute("PRAGMA busy_timeout=60000")
     init_table(conn)
 
@@ -198,10 +173,9 @@ def main():
     if limit:
         rows = rows[:limit]
     total = len(rows)
-    print(f"Tracks to resolve: {total}\n")
+    _log.info(f"Tracks to resolve: {total}\n")
     if total == 0:
-        print("Nothing to do — all placeholder-artist tracks already resolved.")
-        conn.close()
+        _log.info("Nothing to do — all placeholder-artist tracks already resolved.")
         return
 
     counts = Counter()
@@ -215,14 +189,14 @@ def main():
                 time.sleep(15)  # one retry on transient Plex hiccup
                 item = plex.fetchItem(int(rk))
 
-            filepath = translate_path(item.media[0].parts[0].file)
+            filepath = translate_path(item.media[0].parts[0].file, path_map)
 
             fp_raw = subprocess.run(
                 [FPCALC, "-json", filepath], capture_output=True, text=True, timeout=60
             ).stdout
             fp = json.loads(fp_raw)
 
-            artist, confidence, votes, acoustid, mbid = resolve(fp, title)
+            artist, confidence, votes, acoustid, mbid = resolve(fp, title, acoustid_key)
 
             conn.execute(
                 """
@@ -255,7 +229,7 @@ def main():
             elapsed = time.time() - start
             eta_h = (elapsed / i) * (total - i) / 3600
             label = artist or "—"
-            print(
+            _log.info(
                 f"[{i}/{total}] {confidence:<14} {label}  |  {title}  (ETA {eta_h:.1f}h)"
             )
 
@@ -269,15 +243,21 @@ def main():
             )
             conn.commit()
             counts["ERROR"] += 1
-            print(f"[{i}/{total}] ERROR          {title}: {str(e)[:80]}")
+            _log.warning("[%s/%s] Could not resolve %s (%s)", i, total, title, type(e).__name__)
 
         time.sleep(0.4)  # stay under AcoustID's 3 req/s rate limit
 
-    conn.close()
-    print("\n" + "=" * 50)
-    print("Done.", " ".join(f"{k}={v}" for k, v in counts.items()))
-    print("=" * 50)
+    _log.info("\n" + "=" * 50)
+    _log.info("Done. " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    _log.info("=" * 50)
+
+
+def main():
+    from musicmind.job_runtime import run_local
+
+    return run_local("varesolve", argv=sys.argv[1:])
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

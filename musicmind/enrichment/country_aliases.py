@@ -61,7 +61,11 @@ cathedral city, not a country; likely area.get("name") returning a
 city-level value for some artist. Excluded rather than guessed at.
 """
 
-import sys
+import logging
+
+
+_log = logging.getLogger(__name__)
+
 
 try:
     import pycountry
@@ -74,12 +78,11 @@ except ImportError:
     # works, ISO codes (e.g. "IN") just stay unresolved until the
     # package is installed.
     pycountry = None
-    print(
+    _log.warning(
         "country_aliases: the 'pycountry' package is not installed, so "
         "country codes will not be converted to names. Fix: "
         "python3.12 -m pip install pycountry (or install the current "
         "MusicMind package), then restart MusicMind.",
-        file=sys.stderr,
     )
 
 # Cases pycountry genuinely cannot resolve on its own -- not ISO

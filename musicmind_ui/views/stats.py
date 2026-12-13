@@ -150,7 +150,7 @@ def stats_page():
                 rx.box(rx.text("THE COLLECTION", class_name="section-kicker"),
                        rx.heading("Your music, in perspective.", as_="h1", class_name="collection-title"),
                        rx.text("Plex library and Last.fm listening history.", class_name="collection-note")),
-                rx.link(rx.icon("download", size=16), "Export library CSV", href="/export-csv",
+                rx.link(rx.icon("download", size=16), "Export library CSV", href="/api/v1/library/exports/tracks",
                         download=True, class_name="collection-export"), class_name="collection-header"),
             rx.box(
                 rx.cond(UI.stats_loading, rx.text(rx.cond(UI.stats_loaded, "Refreshing collection…", "Loading collection…"))),
