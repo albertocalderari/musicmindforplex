@@ -61,23 +61,30 @@ def payload(keys, day="2026-12-03"):
                         "reason": "A reason", "source_url": None} for k in keys]}
 
 
-def test_recovers_context_after_duplicate_and_missing_citations(context):
+@pytest.mark.parametrize("context_first", [False, True])
+def test_context_picks_can_complete_a_playlist_with_personal_picks(context, context_first):
     pool = [{"rating_key": str(i), "artist": f"Artist {i}"} for i in range(1, 41)]
     full = daily_choices(context)
     duplicate = [*full[:-1], full[0]]
     uncited = [choice(i) for i in range(1, 31)]
     client = Mock()
+    responses = (full[:2],) if context_first else (duplicate, uncited, full[:2])
     client.chat.completions.create.side_effect = [
         client_for(choices).chat.completions.create.return_value
-        for choices in (duplicate, uncited, full[:2])
+        for choices in responses
     ]
-    tracks, fallback, errors = for_you.select(pool, {}, context, client, SimpleNamespace(model="test"))
+    tracks, fallback, errors = for_you.select(
+        pool, {}, context, client, SimpleNamespace(model="test"), context_first=context_first,
+    )
     assert not fallback
     assert len(tracks) == len({track["rating_key"] for track in tracks}) == 30
     assert {track["source_url"] for track in tracks if track["source_url"]} == {
         context["news"][0]["url"], context["events"][0]["url"],
     }
-    assert [error["code"] for error in errors] == ["duplicate_track", "missing_context"]
+    assert client.chat.completions.create.call_count == len(responses)
+    assert [error["code"] for error in errors] == (
+        [] if context_first else ["duplicate_track", "missing_context"]
+    )
 
 
 def run_daily(settings, *, now, plex, client, dry_run=False):

@@ -44,9 +44,9 @@ class Tasks:
                 _log.info("For You scheduling was disabled before this execution started.")
                 return 1
             now = datetime.now(timezone.utc) if started is None else datetime.fromtimestamp(started, timezone.utc)
-            result = build_daily(self.db, self.settings, self.plex, self.openai_factory).run(
-                now, force=name == "for_you_refresh",
-            )
+            force = name == "for_you_refresh"
+            daily = build_daily(self.db, self.settings, self.plex, self.openai_factory, context_first=force)
+            result = daily.run(now, force=force)
             _log.info(f"For You · {result['day']} · {result['status']}")
             return 0 if result["status"] in {"completed", "listened", "disabled"} else 1
         if name == "plex_history":

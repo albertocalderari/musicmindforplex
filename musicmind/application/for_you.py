@@ -341,35 +341,45 @@ def personal_picks(pool):
     return tracks
 
 
-def select(pool, profile, context, client, settings):
+def _context_mix(pool, profile, context, client, model, count):
+    log.info("For You requesting only the %s required context picks.", count)
+    contextual = choose_tracks(pool, profile, context, client, model, track_count=count)
+    keys = {str(track["rating_key"]) for track in contextual}
+    remaining = [track for track in pool if str(track["rating_key"]) not in keys]
+    mixed = [*contextual, *personal_picks(remaining)][:TRACK_COUNT]
+    if len(mixed) != TRACK_COUNT:
+        raise SelectionValidationError("insufficient_tracks", "Too few distinct tracks to fill the playlist.")
+    log.info("For You combined %s validated context picks with personal picks.", count)
+    return mixed
+
+
+def select(pool, profile, context, client, settings, *, context_first=False):
     tracks = None
     selection_errors = []
+    count = sum(bool(context[kind]) for kind in ("news", "events"))
     try:
-        for attempt in range(1, 3):
-            try:
-                tracks = choose_tracks(pool, profile, context, client, settings.model,
-                                       feedback=selection_errors[-1]["detail"] if selection_errors else None)
-                break
-            except SelectionValidationError as exc:
-                selection_errors.append({"attempt": attempt, "code": exc.code, "detail": str(exc)})
-                log.warning("For You contextual selection rejected (attempt %s/2, %s): %s",
-                            attempt, exc.code, exc)
-        if tracks is None and selection_errors[-1]["code"] in {"duplicate_track", "missing_context"}:
-            count = sum(bool(context[kind]) for kind in ("news", "events"))
-            if count:
-                log.info("For You requesting only the %s required context picks.", count)
+        if not context_first:
+            for attempt in range(1, 3):
                 try:
-                    contextual = choose_tracks(pool, profile, context, client, settings.model, track_count=count)
+                    tracks = choose_tracks(pool, profile, context, client, settings.model,
+                                           feedback=selection_errors[-1]["detail"] if selection_errors else None)
+                    break
                 except SelectionValidationError as exc:
-                    selection_errors.append({"attempt": 3, "code": exc.code, "detail": str(exc)})
-                    log.warning("For You context picks rejected (%s): %s", exc.code, exc)
-                else:
-                    keys = {str(track["rating_key"]) for track in contextual}
-                    remaining = [track for track in pool if str(track["rating_key"]) not in keys]
-                    mixed = [*contextual, *personal_picks(remaining)][:TRACK_COUNT]
-                    if len(mixed) == TRACK_COUNT:
-                        tracks = mixed
-                        log.info("For You combined %s validated context picks with personal picks.", count)
+                    selection_errors.append({"attempt": attempt, "code": exc.code, "detail": str(exc)})
+                    log.warning("For You contextual selection rejected (attempt %s/2, %s): %s",
+                                attempt, exc.code, exc)
+        use_context_mix = context_first or (
+            tracks is None and selection_errors[-1]["code"] in {"duplicate_track", "missing_context"}
+        )
+        if count and use_context_mix:
+            try:
+                tracks = _context_mix(pool, profile, context, client, settings.model, count)
+            except SelectionValidationError as exc:
+                selection_errors.append({"attempt": len(selection_errors) + 1, "code": exc.code, "detail": str(exc)})
+                log.warning("For You context picks rejected (%s): %s", exc.code, exc)
+        elif context_first:
+            log.info("For You has no news or event sources today. Using personal picks.")
+            return personal_picks(pool), True, [{"code": "no_context"}]
     except Exception as exc:
         diagnostic = {"code": "selection_error", "error_type": type(exc).__name__}
         if isinstance(exc, openai.APIStatusError):
@@ -383,7 +393,7 @@ def select(pool, profile, context, client, settings):
     return tracks, fallback, selection_errors
 
 
-def build(db, config, plex, openai_factory):
+def build(db, config, plex, openai_factory, *, context_first=False):
     """Assemble the daily workflow from the worker's settings snapshot and clients."""
     from musicmind.application.daily import build as build_daily
     from musicmind.plex.history import collect_history
@@ -397,7 +407,7 @@ def build(db, config, plex, openai_factory):
             return personal_picks(pool), True, [{"code": "missing_api_key"}]
         client = openai_factory(config.OPENAI_KEY).with_options(timeout=45, max_retries=0)
         try:
-            return select(pool, profile, context, client, settings)
+            return select(pool, profile, context, client, settings, context_first=context_first)
         finally:
             client.close()
 
