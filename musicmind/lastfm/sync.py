@@ -25,6 +25,10 @@ REMATCH_INTERVAL_SECONDS = 24 * 3600  # full unmatched-backlog rescan
 # see rematch_unmatched_scrobbles()
 
 
+class LastFmProRequired(Exception):
+    """Last.fm rejected an API call because the key owner needs Pro."""
+
+
 def init_tables(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS lastfm_scrobbles (
@@ -82,11 +86,10 @@ def api_call(api_key, params):
                     error = None
             code = error.get("error") if isinstance(error, dict) else None
             if code == 33:
-                _log.info(
-                    f"  Last.fm HTTP {exc.code} (error 33): "
+                raise LastFmProRequired(
+                    f"Last.fm sync skipped. HTTP {exc.code} (error 33). "
                     "The API key owner needs an active Last.fm Pro subscription."
-                )
-                return None
+                ) from None
             detail = f"HTTP {exc.code}"
             if type(code) is int:
                 detail += f" (Last.fm error {code})"
@@ -542,8 +545,12 @@ def _sync(conn, fetch, username, scheduled, force_rematch):
     completed = conn.execute("SELECT value FROM lastfm_meta WHERE key='last_completed_sync'").fetchone()
     if scheduled and completed and float(completed[0]) >= int(time.time() // 3600) * 3600:
         return "completed"
-    sync_scrobbles(conn, fetch, username)
-    sync_loved(conn, fetch, username)
+    try:
+        sync_scrobbles(conn, fetch, username)
+        sync_loved(conn, fetch, username)
+    except LastFmProRequired as exc:
+        _log.warning("%s", exc)
+        return "skipped"
 
     # Runs automatically every sync now, not just as a one-off
     # manual fix -- found real (July 2026): sync_scrobbles() only
@@ -581,6 +588,9 @@ def main():
 
     db, settings = build_runtime(load_bootstrap())
     current = settings.runtime()
+    if not current.LASTFM_SYNC_ENABLED:
+        _log.info("Last.fm sync is disabled. Skipping sync.")
+        return "disabled"
     return execute_sync(db, current.LASTFM_KEY, current.LASTFM_USER,
                         force_rematch="--rematch" in sys.argv)
 

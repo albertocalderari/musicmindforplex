@@ -18,6 +18,7 @@ from reflex_base.event.context import EventContext
 from reflex_base.registry import RegistrationContext
 
 from musicmind.application.builder import build as build_application
+from musicmind.application.job_catalog import schedule_windows
 from musicmind.clients.database import Database
 from musicmind.clients.database.settings import SETTINGS_TABLE
 from musicmind.main import build as build_runtime
@@ -61,7 +62,10 @@ class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
 
             first, first_context, first_frontend = installation("first")
             second, second_context, second_frontend = installation("second")
-            first.settings.update(0, {"MUSIC_LIB": "First Library"}, {})
+            first.settings.update(0, {
+                "MUSIC_LIB": "First Library",
+                "PLEX_URL": "http://plex.invalid",
+            }, {"PLEX_TOKEN": "fixture-plex-token"})
             second.settings.update(0, {"MUSIC_LIB": "Second Library"}, {})
 
             async def load(frontend):
@@ -78,10 +82,14 @@ class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
                 assert state.draft["MUSIC_LIB"] == "First Library"
                 assert state.ui_state.application is first.application
                 assert state.ui_state.job_service is first.jobs
-                state.edit_toggle("LASTFM_HOURLY_ENABLED", False)
+                assert state.toggles["FOR_YOU_ENABLED"]
+                assert "for_you" in schedule_windows(first.settings.runtime(), 7200)
+                state.edit_toggle("FOR_YOU_ENABLED", False)
+                state.edit_toggle("LASTFM_SYNC_ENABLED", False)
                 state.add_path()
                 async for _ in state.save({
                     "MUSIC_LIB": "Updated Library",
+                    "FOR_YOU_TIME": "06:30",
                     "LASTFM_USER": "listener",
                     "LASTFM_KEY": "fixture-key-must-stay-server-side",
                     "path-prefix-0": "/plex/music",
@@ -93,7 +101,14 @@ class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
                 reloaded = await load(first_frontend)
                 assert reloaded.revision == 2
                 assert reloaded.draft["MUSIC_LIB"] == "Updated Library"
-                assert not reloaded.toggles["LASTFM_HOURLY_ENABLED"]
+                assert reloaded.draft["FOR_YOU_TIME"] == "06:30"
+                assert not reloaded.toggles["LASTFM_SYNC_ENABLED"]
+                assert reloaded.toggles["LASTFM_HOURLY_ENABLED"]
+                assert not reloaded.toggles["FOR_YOU_ENABLED"]
+                windows = schedule_windows(first.settings.runtime(), 7200)
+                assert "for_you" not in windows
+                assert "plex_history" in windows
+                assert not first.settings.view().lastfm_sync
                 assert reloaded.paths == [{"prefix": "/plex/music", "destination": "/mnt/music"}]
                 assert reloaded.configured["LASTFM_KEY"]
                 assert "fixture-key-must-stay-server-side" not in repr(reloaded.dict())

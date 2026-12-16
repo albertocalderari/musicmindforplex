@@ -66,10 +66,13 @@ def test_invalid_updates_leave_last_good_revision(settings):
         service.update(1, {
             "PLEX_URL": "https://second-plex.local",
             "FOR_YOU_TIMEZONE": "No/Such_Zone",
+            "FOR_YOU_TIME": "24:00",
             "FOR_YOU_ACCOUNT_ID": True,
             "PATH_MAP": {"X:\\Music": "/music", "X:/Music": "/other"},
         }, {})
-    assert set(exc.value.errors) == {"PLEX_TOKEN", "FOR_YOU_TIMEZONE", "FOR_YOU_ACCOUNT_ID", "PATH_MAP"}
+    assert set(exc.value.errors) == {
+        "PLEX_TOKEN", "FOR_YOU_TIMEZONE", "FOR_YOU_TIME", "FOR_YOU_ACCOUNT_ID", "PATH_MAP",
+    }
     assert service.view().revision == 1
     assert service.runtime().PLEX_URL == "http://plex.local"
     updated = service.update(1, {"PLEX_URL": "https://second-plex.local"}, {"PLEX_TOKEN": None})

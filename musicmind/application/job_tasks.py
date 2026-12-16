@@ -58,6 +58,9 @@ class Tasks:
         if name == "lastfm":
             from musicmind.lastfm.sync import execute_sync
 
+            if not self.settings.LASTFM_SYNC_ENABLED:
+                _log.info("Last.fm sync is disabled. Skipping sync.")
+                return 0
             if scheduled and not self.settings.LASTFM_HOURLY_ENABLED:
                 _log.info("Last.fm scheduling was disabled before this execution started.")
                 return 1

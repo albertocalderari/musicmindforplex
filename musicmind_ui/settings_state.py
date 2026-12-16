@@ -16,9 +16,10 @@ from musicmind_ui.state import UIState
 
 
 PUBLIC_FIELDS = (
-    "PLEX_URL", "MUSIC_LIB", "LASTFM_USER", "FOR_YOU_TIMEZONE", "FOR_YOU_ACCOUNT_ID", "FOR_YOU_MODEL"
+    "PLEX_URL", "MUSIC_LIB", "LASTFM_USER", "FOR_YOU_TIMEZONE", "FOR_YOU_TIME",
+    "FOR_YOU_ACCOUNT_ID", "FOR_YOU_MODEL"
 )
-TOGGLE_FIELDS = ("LASTFM_HOURLY_ENABLED", "FOR_YOU_ENABLED")
+TOGGLE_FIELDS = ("LASTFM_SYNC_ENABLED", "LASTFM_HOURLY_ENABLED", "FOR_YOU_ENABLED")
 _CLEAR_CREDENTIALS = """
 document.querySelectorAll('#installation-settings input[type="password"]').forEach(input => {
     input.value = '';

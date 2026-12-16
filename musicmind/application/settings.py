@@ -1,6 +1,7 @@
 """Validate settings and handle credential persistence."""
 
 import json
+import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -57,6 +58,8 @@ def _validate_values(values):
             value = value.rstrip("/")
         if name in {"MUSIC_LIB", "FOR_YOU_MODEL"} and not value:
             errors[name] = "Enter a value."
+        if name == "FOR_YOU_TIME" and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            errors[name] = "Enter a valid time in HH:MM format."
         if name == "FOR_YOU_TIMEZONE":
             try:
                 ZoneInfo(value)

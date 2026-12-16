@@ -207,8 +207,8 @@ def admin_page(UI):
                           for group, _, items in JOB_GROUPS if group == "Library" for name, label, detail in items
                       ], class_name="job-list"),
                       rx.cond(~UI.lastfm_sync_available, rx.text(
-                          "Add a Last.fm API key and username in ", rx.link("Settings", href="/settings"),
-                          " to enable sync."
+                          "Enable Last.fm sync and configure a key and username in ", rx.link("Settings", href="/settings"),
+                          "."
                       ), rx.fragment()),
                       open=True, id="library-operations", class_name="job-group admin-section"),
         rx.box(rx.heading("Library tools", as_="h2", size="5"),

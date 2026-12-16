@@ -9,9 +9,11 @@ PUBLIC_DEFAULTS = {
     "PLEX_URL": "",
     "MUSIC_LIB": "Music",
     "LASTFM_USER": "",
+    "LASTFM_SYNC_ENABLED": True,
     "LASTFM_HOURLY_ENABLED": True,
     "FOR_YOU_ENABLED": True,
     "FOR_YOU_TIMEZONE": "Europe/London",
+    "FOR_YOU_TIME": "00:00",
     "FOR_YOU_ACCOUNT_ID": 1,
     "FOR_YOU_MODEL": "gpt-4o-mini",
     "PATH_MAP": {},
@@ -36,9 +38,11 @@ class RuntimeSettings:
     PLEX_URL: str
     MUSIC_LIB: str
     LASTFM_USER: str
+    LASTFM_SYNC_ENABLED: bool
     LASTFM_HOURLY_ENABLED: bool
     FOR_YOU_ENABLED: bool
     FOR_YOU_TIMEZONE: str
+    FOR_YOU_TIME: str
     FOR_YOU_ACCOUNT_ID: int
     FOR_YOU_MODEL: str
     PATH_MAP: Mapping[str, str]
@@ -56,7 +60,8 @@ class SettingsView:
 
     @property
     def lastfm_sync(self):
-        return self.configured["LASTFM_KEY"] and bool(self.values["LASTFM_USER"])
+        return (self.values["LASTFM_SYNC_ENABLED"] and self.configured["LASTFM_KEY"]
+                and bool(self.values["LASTFM_USER"]))
 
 
 class SettingsError(ValueError):

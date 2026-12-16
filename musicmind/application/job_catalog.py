@@ -73,7 +73,10 @@ NAMES = {*COMMANDS, *GROUP_COMMANDS, *ALIASES, "fullsync", "resync", "for_you", 
 
 
 def group_tasks(name, settings):
-    return tuple(task for task in GROUP_COMMANDS[name] if task != "lastfm" or settings.LASTFM_KEY)
+    return tuple(
+        task for task in GROUP_COMMANDS[name]
+        if task != "lastfm" or (settings.LASTFM_SYNC_ENABLED and settings.LASTFM_KEY)
+    )
 
 
 def conflict_keys(name):
@@ -94,10 +97,14 @@ def schedule_windows(settings, now):
         if settings.FOR_YOU_ENABLED:
             local = datetime.fromtimestamp(now, ZoneInfo(settings.FOR_YOU_TIMEZONE))
             midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-            windows["for_you"] = (local.date().isoformat(), midnight.timestamp(),
-                                  (midnight + timedelta(days=1)).timestamp(), 300)
+            hour_of_day, minute = map(int, settings.FOR_YOU_TIME.split(":"))
+            due = midnight.replace(hour=hour_of_day, minute=minute, fold=0)
+            if now >= due.timestamp():
+                windows["for_you"] = (local.date().isoformat(), midnight.timestamp(),
+                                      (midnight + timedelta(days=1)).timestamp(), 300)
         windows["plex_history"] = (str(hour), hour, hour + 3600, None)
-    if settings.LASTFM_HOURLY_ENABLED and settings.LASTFM_KEY and settings.LASTFM_USER:
+    if (settings.LASTFM_SYNC_ENABLED and settings.LASTFM_HOURLY_ENABLED
+            and settings.LASTFM_KEY and settings.LASTFM_USER):
         windows["lastfm"] = (str(hour), hour, hour + 3600, 300)
     return windows
 

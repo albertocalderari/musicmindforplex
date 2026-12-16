@@ -46,6 +46,8 @@ class Jobs:
 
     def start(self, name, args=None, *, run_id=None, trigger="manual", schedule_slot=None):
         args = validate(name, args)
+        if name == "lastfm" and trigger == "manual" and not self.settings.runtime().LASTFM_SYNC_ENABLED:
+            raise ValueError("Last.fm sync is disabled in Settings.")
         run_id = UUID(run_id).hex if run_id else uuid4().hex
         run = self.store.reserve(run_id, name, args, trigger, conflict_keys(name),
                                  self.clock(), schedule_slot)

@@ -64,8 +64,8 @@ def system(tmp_path):
         init_schema(conn)
     store = JobStore(db)
     settings = SimpleNamespace(
-        LASTFM_KEY="private-lastfm-key", LASTFM_USER="user", LASTFM_HOURLY_ENABLED=True,
-        FOR_YOU_TIMEZONE="Europe/London", FOR_YOU_ENABLED=False,
+        LASTFM_KEY="private-lastfm-key", LASTFM_USER="user", LASTFM_SYNC_ENABLED=True, LASTFM_HOURLY_ENABLED=True,
+        FOR_YOU_TIMEZONE="Europe/London", FOR_YOU_TIME="00:00", FOR_YOU_ENABLED=False,
         OPENAI_KEY="private-openai-key", PLEX_URL="", PLEX_TOKEN="", ACOUSTID_KEY="",
     )
     provider = SimpleNamespace(runtime=lambda: settings)
@@ -314,6 +314,11 @@ def test_dispatch_reads_changed_settings_and_retries_the_current_slot(system):
     settings.LASTFM_HOURLY_ENABLED = False
     assert service.dispatch() == []
     settings.LASTFM_HOURLY_ENABLED = True
+    settings.LASTFM_SYNC_ENABLED = False
+    assert service.dispatch() == []
+    with pytest.raises(ValueError, match="Last.fm sync is disabled"):
+        service.start("lastfm")
+    settings.LASTFM_SYNC_ENABLED = True
     run, = service.dispatch()
     assert run["name"] == "lastfm"
     assert service.dispatch() == []
@@ -339,6 +344,28 @@ def test_dispatch_gives_daily_work_priority_over_hourly_plex_history(system):
     store.finish(run["execution_id"], "succeeded", clock(), 0)
     hourly, = service.dispatch()
     assert hourly["name"] == "plex_history"
+
+
+def test_dispatch_waits_for_configured_local_generation_time(system):
+    service, store, _, provider, clock = system
+    settings = provider.runtime()
+    settings.FOR_YOU_ENABLED = True
+    settings.FOR_YOU_TIME = "06:30"
+    settings.PLEX_URL, settings.PLEX_TOKEN = "http://plex.invalid", "secret"
+    settings.LASTFM_HOURLY_ENABLED = False
+    # London is on summer time, so 06:30 local is 05:30 UTC.
+    clock.return_value = datetime(2026, 7, 1, 5, 29, tzinfo=timezone.utc).timestamp()
+    hourly, = service.dispatch()
+    assert hourly["name"] == "plex_history"
+    store.finish(hourly["execution_id"], "succeeded", clock(), 0)
+    assert service.dispatch() == []
+
+    clock.return_value += 60
+    daily, = service.dispatch()
+    assert daily["name"] == "for_you"
+    assert store.get(daily["execution_id"])["schedule_slot"] == "2026-07-01"
+    store.finish(daily["execution_id"], "succeeded", clock(), 0)
+    assert service.dispatch() == []
 
 
 @pytest.mark.parametrize("scheduled", [False, True])

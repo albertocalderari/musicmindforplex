@@ -27,7 +27,8 @@ LASTFM_HOURLY_ENABLED = True  # automatic sync at startup and on the hour
 # Daily 30-song "For You" playlist (runs while the web server is running).
 # These settings can also be overridden with environment variables.
 FOR_YOU_ENABLED = True
-FOR_YOU_TIMEZONE = "Europe/London"  # local midnight, including daylight saving
+FOR_YOU_TIMEZONE = "Europe/London"
+FOR_YOU_TIME = "00:00"  # Daily generation time in the configured timezone
 FOR_YOU_ACCOUNT_ID = 1  # Plex local account ID; 1 is the server owner
 FOR_YOU_MODEL = "gpt-4o-mini"
 

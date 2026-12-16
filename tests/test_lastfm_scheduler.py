@@ -97,15 +97,18 @@ def test_pro_required_reports_cause_without_retrying_or_logging_credentials(
         )
 
     request = Mock(side_effect=forbidden)
-    api = lambda params: sync.api_call("private-api-key", params)
     monkeypatch.setattr(sync.urllib.request, "urlopen", request)
     with database.connection() as conn:
         sync.set_last_sync(conn, 100)
-        with pytest.raises(RuntimeError, match="cursor unchanged"):
-            sync.sync_scrobbles(conn, api, "listener")
+    assert sync.execute_sync(database, "private-api-key", "listener", scheduled=True) == "skipped"
+    with database.connection() as conn:
         assert sync.get_last_sync(conn) == 100
+        assert conn.execute(
+            "SELECT value FROM lastfm_meta WHERE key='last_completed_sync'"
+        ).fetchone() is None
 
     output = caplog.text
+    assert "Last.fm sync skipped" in output
     assert "HTTP 403 (error 33)" in output
     assert "active Last.fm Pro subscription" in output
     assert "private-api-key" not in output

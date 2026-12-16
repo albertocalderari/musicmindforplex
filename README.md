@@ -20,7 +20,7 @@ Type "late night psychedelic soul" and get a playlist. Ask for an upbeat running
 
 ## What it does
 
-- **For You** — 30 personal song recommendations, checked for refresh in the same Plex playlist every day at midnight. Combines listening history, listening anniversaries, today's date, historical events, and current news.
+- **For You** — 30 personal song recommendations, checked for refresh in the same Plex playlist daily at the time configured in Settings. Combines listening history, listening anniversaries, today's date, historical events, and current news.
 - Natural language playlists — "quiet and watery", "garagy grungy rock", "sunny day driving with the windows down". OpenAI expands your prompt into specific music tags and scores your library against them.
 - **Synapse — real audio analysis.** Measures tempo (BPM), musical key, and danceability from the actual audio of every track using Essentia, the open-source audio analysis library from the Music Technology Group at Universitat Pompeu Fabra. Deterministic signal processing on your own hardware — no cloud, no guessing. Resumable background runs with time estimates measured on your machine.
 - **BPM and Danceability filters** on the playlist generator — powered by Synapse's measured data.
@@ -89,6 +89,7 @@ Defaults on the **Settings** page are shown below.
 ```python
 FOR_YOU_ENABLED = True
 FOR_YOU_TIMEZONE = "Europe/London"
+FOR_YOU_TIME = "00:00"
 FOR_YOU_ACCOUNT_ID = 1  # Plex server owner; use your local account ID
 FOR_YOU_MODEL = "gpt-4o-mini"
 ```
