@@ -48,7 +48,7 @@ class Tasks:
             daily = build_daily(self.db, self.settings, self.plex, self.openai_factory, context_first=force)
             result = daily.run(now, force=force)
             _log.info(f"For You · {result['day']} · {result['status']}")
-            return 0 if result["status"] in {"completed", "listened", "disabled"} else 1
+            return 0 if result["status"] in {"completed", "kept", "disabled"} else 1
         if name == "plex_history":
             from musicmind.plex.history import run
 

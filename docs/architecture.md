@@ -54,7 +54,7 @@ The [dispatcher](../musicmind/job_runtime.py) runs as a Kubernetes CronJob every
 
 ## For You
 
-The [daily workflow](../musicmind/application/daily.py) checks the configured Plex account. The first check considers qualifying plays since publication. A play can come from any Plex source. A saved checkpoint defers publication for the remainder of that local day. Later days consider only newer plays for that mix. The check runs again before writing. Unavailable history prevents replacement.
+At the scheduled check, the daily workflow refreshes an existing mix after the configured Plex account has played more than 20% of its distinct tracks since publication. Plays from anywhere in Plex count. A missing or empty playlist can be recreated, and unavailable history prevents replacing an existing mix. [Daily workflow](../musicmind/application/daily.py)
 
 An eligible run ranks owned songs from listening history, ratings and recent picks. [Selection](../musicmind/application/for_you.py) combines the date, anniversaries, news and historical events with structured OpenAI output, bounded retries and a personal fallback. It varies the opening artists and saves 30 ordered picks before publishing. Unpublished runs do not consume future picks.
 

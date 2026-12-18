@@ -3,8 +3,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
-import json
 import logging
 from zoneinfo import ZoneInfo
 
@@ -36,34 +34,24 @@ class DailyPlaylist:
             raise ValueError("Expected one regular For You music playlist.")
         return matches[0], [str(track.ratingKey) for track in matches[0].items()]
 
-    def listened(self, playlist, order, day, dry_run):
+    def refresh_due(self, playlist, order):
         if not order:
-            return False
+            return True
         keys = set(order)
         since = self.store.publication(keys) or playlist.updatedAt or playlist.addedAt
         if not isinstance(since, datetime):
             raise ValueError("The current For You mix has no publication timestamp.")
-        account = self.settings.account_id
-        identity = (str(self.plex.machineIdentifier), account, str(playlist.ratingKey))
-        mix = hashlib.sha256(json.dumps([sorted(keys), since.timestamp()]).encode()).hexdigest()
-        skip = self.store.last_skip(identity, mix)
         cutoff = int(since.timestamp())
-        if skip:
-            if skip[0] == day:
-                return True
-            # Plex timestamps have second precision. Consume each qualifying play once.
-            cutoff = max(cutoff, skip[1] + 1)
         history = self.plex.history(
-            accountID=account, librarySectionID=self.plex.library.section(self.settings.library).key,
+            accountID=self.settings.account_id,
+            librarySectionID=self.plex.library.section(self.settings.library).key,
             mindate=datetime.fromtimestamp(cutoff - 1, timezone.utc))
-        latest = max((int(item.viewedAt.timestamp()) for item in history
-                      if item.type == "track" and str(item.ratingKey) in keys
-                      and isinstance(item.viewedAt, datetime)), default=-1)
-        if latest < cutoff:
-            return False
-        if not dry_run:
-            self.store.skip(identity, mix, day, latest)
-        return True
+        played = {
+            str(item.ratingKey) for item in history
+            if item.type == "track" and str(item.ratingKey) in keys
+            and isinstance(item.viewedAt, datetime) and int(item.viewedAt.timestamp()) >= cutoff
+        }
+        return len(played) * 5 > len(keys)
 
     def choose(self, now, day, dry_run):
         if not dry_run:
@@ -101,17 +89,17 @@ class DailyPlaylist:
             playlist, order = self.current()
             if payload and status == "completed" and order == [str(t["rating_key"]) for t in payload["tracks"]]:
                 return {"status": "completed", **payload}
-            if self.listened(playlist, order, day, dry_run):
-                log.info("For You kept for %s after a qualifying play.", day)
-                return {"status": "listened", "day": day}
             if not payload:
+                if not self.refresh_due(playlist, order):
+                    log.info("For You kept for %s because at most 20%% of the mix was played.", day)
+                    return {"status": "kept", "day": day}
                 payload = self.choose(now, day, dry_run)
+                # The current mix may have changed during selection.
+                if not dry_run and not self.refresh_due(*self.current()):
+                    log.info("For You kept for %s after the mix changed during selection.", day)
+                    return {"status": "kept", "day": day}
             if dry_run:
                 return {"status": "preview", **payload}
-            # A play or an edit may have landed during recommendation.
-            if self.listened(*self.current(), day, False):
-                log.info("For You kept for %s after a play during selection.", day)
-                return {"status": "listened", "day": day}
             self.store.pending(day, payload)
             self.publish(self.plex, payload, self.settings.library)
             self.store.complete(day, datetime.now(timezone.utc))

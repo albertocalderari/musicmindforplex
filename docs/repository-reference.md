@@ -61,7 +61,7 @@ The [CLI source](../musicmind_cli/cli.py) defines the supported top-level comman
 
 ## “For You” troubleshooting
 
-The scheduler checks the current mix at midnight in `FOR_YOU_TIMEZONE`, which defaults to Europe/London. The job keeps the existing playlist if Plex records a play of one of its tracks since publication or the last deferred play. A play from elsewhere in Plex can count. The job uses the local Plex account configured by `FOR_YOU_ACCOUNT_ID`.
+The scheduler checks the mix at `FOR_YOU_TIME` in `FOR_YOU_TIMEZONE`, which default to midnight and Europe/London. To refresh a 30-track mix, the account configured by `FOR_YOU_ACCOUNT_ID` must have played at least seven distinct tracks from the mix since publication. Plays from elsewhere in Plex count. At six tracks or fewer, the scheduler keeps the mix.
 
 If the daily check keeps the mix, look for the corresponding message in application logs. If a new mix was generated, inspect the date, status, and `completed_at` in the SQLite `for_you_runs` table. The saved payload records the tracks in order, whether the fallback was used, and any safe recommendation validation diagnostics. Compare the saved track order with Plex’s playlist order when diagnosing a publication issue.
 

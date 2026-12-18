@@ -35,20 +35,6 @@ class DailyStore:
         if row and keys == {str(t["rating_key"]) for t in json.loads(row[1])["tracks"]}:
             return datetime.fromisoformat(row[0])
 
-    def last_skip(self, identity, mix):
-        with self.db.connection() as conn:
-            return conn.execute("""SELECT skipped_day, played_through FROM for_you_listening_checks
-                WHERE server_id=? AND account_id=? AND playlist_id=? AND mix=?""",
-                (*identity, mix)).fetchone()
-
-    def skip(self, identity, mix, day, played_through):
-        with self.db.connection() as conn:
-            conn.execute("""INSERT INTO for_you_listening_checks
-                (server_id,account_id,playlist_id,mix,skipped_day,played_through)
-                VALUES (?,?,?,?,?,?) ON CONFLICT(server_id,account_id,playlist_id)
-                DO UPDATE SET mix=excluded.mix, skipped_day=excluded.skipped_day,
-                played_through=excluded.played_through""", (*identity, mix, day, played_through))
-
     def pending(self, day, payload):
         with self.db.connection() as conn:
             conn.execute("""INSERT INTO for_you_runs(day,status,payload) VALUES (?,'pending',?)
