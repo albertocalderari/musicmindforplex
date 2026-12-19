@@ -3,16 +3,27 @@
 import asyncio
 from contextlib import asynccontextmanager
 from functools import partial
+from time import time
 
 import reflex as rx
+from plexapi.myplex import MyPlexAccount
+from requests import Session
 from reflex_components_radix.themes.base import Theme
 
-from musicmind.config import load_bootstrap
+from musicmind.application.auth import OwnerAuth
+from musicmind.clients.database.auth import AuthStore
+from musicmind.clients.plex_auth import PlexSignIn
+from musicmind.clients.plex_directory import PlexDirectory
+from musicmind.config import load_bootstrap, load_plex_auth
 from musicmind.main import Runtime, build as build_runtime
+from musicmind.models.auth import PlexAuthConfig
+from musicmind_ui.auth import install_routes, protect
 from musicmind_ui.http_api import build as build_http_api
 from musicmind_ui.state import build as build_ui_state
 from musicmind_ui.settings_state import build as build_settings_state
+from musicmind_ui.users_state import build as build_users_state
 from musicmind_ui.views.settings import settings_page
+from musicmind_ui.views.users import users_page
 from musicmind_ui.views import (
     admin_page,
     audit_page,
@@ -54,9 +65,13 @@ class MusicMindTheme(Theme):
         return super()._render(props).add_props(appearance=self.appearance)
 
 
-def build(runtime: Runtime) -> rx.App:
-    ui = build_ui_state(runtime.application, runtime.settings, runtime.jobs)
-    settings = build_settings_state(runtime.settings, ui)
+def build(runtime: Runtime, *, plex_auth_config: PlexAuthConfig | None = None) -> rx.App:
+    ui = build_ui_state(runtime.application, runtime.settings, runtime.jobs, auth_enabled=plex_auth_config is not None)
+    auth_store = AuthStore(runtime.database)
+    auth = OwnerAuth(auth_store, plex_auth_config.server_id if plex_auth_config else "", time)
+    settings = build_settings_state(runtime.settings, ui, auth)
+    directory = PlexDirectory(runtime.settings.runtime, MyPlexAccount, Session)
+    users = build_users_state(auth, directory)
     appearance = rx.cond(ui.theme == "midnight", "dark", "light")
     theme = MusicMindTheme.create(
         appearance=appearance,
@@ -71,14 +86,27 @@ def build(runtime: Runtime) -> rx.App:
         await asyncio.to_thread(runtime.initialize_database)
         yield
 
+    api = build_http_api(runtime.application)
+    transformers = [api]
+    if plex_auth_config is not None:
+        install_routes(api, auth, PlexSignIn(plex_auth_config, Session), directory, runtime.settings)
+        transformers.append(partial(protect, auth=auth, origin=plex_auth_config.origin))
+
     application = rx.App(
-        api_transformer=build_http_api(runtime.application),
+        api_transformer=transformers,
         toaster=rx.toast.provider(position="bottom-center", rich_colors=False, theme=appearance),
         stylesheets=["/reflex.css"],
         head_components=[rx.el.script(THEME_BOOTSTRAP)],
         extra_app_wraps={(20, "Theme"): lambda _stateful: theme},
     )
     application.register_lifespan_task(initialize_database)
+    if plex_auth_config is not None:
+        @asynccontextmanager
+        async def initialize_auth():
+            await asyncio.to_thread(auth_store.initialize)
+            yield
+
+        application.register_lifespan_task(initialize_auth)
     for page, route, on_load in [
         (home, "/", ui.home_load),
         (stats_page, "/stats", ui.stats_load),
@@ -96,7 +124,9 @@ def build(runtime: Runtime) -> rx.App:
         application.add_page(partial(page, ui), route=route, on_load=events)
     application.add_page(partial(settings_page, settings, ui), route="/settings",
                          on_load=[ui.clear_message, settings.load])
+    application.add_page(partial(users_page, ui, users), route="/admin/users",
+                         on_load=[ui.clear_message, users.load])
     return application
 
 
-app = build(build_runtime(load_bootstrap()))
+app = build(build_runtime(load_bootstrap()), plex_auth_config=load_plex_auth())

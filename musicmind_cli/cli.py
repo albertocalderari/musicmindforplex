@@ -31,6 +31,13 @@ def main(argv=None):
     database = commands.add_parser("db", help="database commands")
     database_commands = database.add_subparsers(dest="db_command", required=True)
     database_commands.add_parser("init", help="create or update the local schema")
+    migrate_accounts = database_commands.add_parser(
+        "migrate-accounts", help="install the account schema and move legacy ratings to the verified Plex owner",
+    )
+    migrate_accounts.add_argument("--server-id", help="Plex server machine identifier")
+    migrate_accounts.add_argument("--owner-plex-id", help="verified Plex owner account ID")
+    migrate_accounts.add_argument("--schema-only", action="store_true", help="prepare the account schema without backfilling ratings")
+    migrate_accounts.add_argument("--dry-run", action="store_true", help="check the migration without changing the database")
 
     settings = commands.add_parser("settings", help="manage installation settings")
     settings_commands = settings.add_subparsers(dest="settings_command", required=True)
@@ -77,7 +84,15 @@ def main(argv=None):
 
         bootstrap = load_bootstrap()
         guard_legacy_database(bootstrap)
-        with Database(bootstrap.db_path).connection() as conn:
+        db = Database(bootstrap.db_path)
+        if args.db_command == "migrate-accounts":
+            from musicmind.migrations.accounts import run
+
+            if not args.schema_only and not (args.server_id and args.owner_plex_id):
+                migrate_accounts.error("--server-id and --owner-plex-id are required to assign legacy ratings")
+            raise SystemExit(run(db, args.server_id, args.owner_plex_id,
+                                 schema_only=args.schema_only, dry_run=args.dry_run))
+        with db.connection() as conn:
             init_all(conn)
     elif args.command == "settings":
         from musicmind.config import import_legacy

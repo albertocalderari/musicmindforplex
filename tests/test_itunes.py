@@ -74,7 +74,7 @@ def test_reflex_upload_handler(database, valid):
     from musicmind_ui.state import build
 
     app = SimpleNamespace(import_itunes=lambda data: import_library(data, database))
-    ui = build(app, Mock(), Mock())
+    ui = build(app, Mock(), Mock(), auth_enabled=False)
     state = ui(_reflex_internal_init=True)
     upload = rx.UploadFile(path=Path('library.xml'), file=io.BytesIO(export() if valid else b'invalid'))
 

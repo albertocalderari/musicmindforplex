@@ -53,7 +53,12 @@ class UIState(rx.State, mixin=True):
     # so Reflex forwards the lookup to the underlying state instance.
     application: ClassVar[Application]
     settings_service: ClassVar[SettingsService]
+    auth_configured: ClassVar[bool] = False
     job_service: ClassVar[jobs.Jobs]
+
+    @rx.var
+    def auth_enabled(self) -> bool:
+        return self.auth_configured
 
     build_version: str = os.environ.get("MUSICMIND_BUILD_VERSION", "development")
     itunes_importing: bool = False
@@ -793,11 +798,13 @@ class UIState(rx.State, mixin=True):
 
 
 
-def build(application: Application, settings: SettingsService, job_service: jobs.Jobs) -> type[UIState]:
+def build(application: Application, settings: SettingsService, job_service: jobs.Jobs,
+          *, auth_enabled: bool) -> type[UIState]:
     class BoundUI(UIState, rx.State):
         pass
 
     BoundUI.application = application
     BoundUI.settings_service = settings
     BoundUI.job_service = job_service
+    BoundUI.auth_configured = auth_enabled
     return BoundUI

@@ -7,7 +7,7 @@ from musicmind_ui.state import build
 
 @pytest.fixture
 def state():
-    ui = build(Mock(), Mock(), Mock())
+    ui = build(Mock(), Mock(), Mock(), auth_enabled=False)
     return ui(_reflex_internal_init=True)
 
 

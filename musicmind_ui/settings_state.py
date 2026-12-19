@@ -5,6 +5,7 @@ from typing import ClassVar
 
 import reflex as rx
 
+from musicmind.application.auth import OwnerAuth
 from musicmind.application.settings import SettingsService
 from musicmind.models.settings import (
     SECRET_FIELDS,
@@ -12,6 +13,7 @@ from musicmind.models.settings import (
     SettingsError,
     SettingsValidationError,
 )
+from musicmind_ui.auth import session_from_cookie_header
 from musicmind_ui.state import UIState
 
 
@@ -20,6 +22,7 @@ PUBLIC_FIELDS = (
     "FOR_YOU_ACCOUNT_ID", "FOR_YOU_MODEL"
 )
 TOGGLE_FIELDS = ("LASTFM_SYNC_ENABLED", "LASTFM_HOURLY_ENABLED", "FOR_YOU_ENABLED")
+FORM_SECRETS = tuple(name for name in SECRET_FIELDS if name != "PLEX_ACCOUNT_TOKEN")
 _CLEAR_CREDENTIALS = """
 document.querySelectorAll('#installation-settings input[type="password"]').forEach(input => {
     input.value = '';
@@ -44,6 +47,7 @@ def _patch(draft, toggles, paths):
 
 class SettingsState(rx.State, mixin=True):
     settings_service: ClassVar[SettingsService]
+    auth: ClassVar[OwnerAuth]
     ui_state: ClassVar[type[UIState]]
 
     draft: dict[str, str] = {name: "" for name in PUBLIC_FIELDS}
@@ -55,6 +59,7 @@ class SettingsState(rx.State, mixin=True):
     loading: bool = True
     ready: bool = False
     saving: bool = False
+    plex_owner: bool = False
     conflict: bool = False
     message: str = ""
     errors: dict[str, str] = {}
@@ -76,6 +81,9 @@ class SettingsState(rx.State, mixin=True):
         view = await asyncio.to_thread(self.settings_service.view)
         ui = await self.get_state(self.ui_state)
         self._apply_view(view)
+        session = session_from_cookie_header(self.router.headers.cookie)
+        account = await asyncio.to_thread(self.auth.account, session)
+        self.plex_owner = bool(account and account.role == "owner")
         ui.lastfm_available = view.configured["LASTFM_KEY"]
         ui.lastfm_sync_available = view.lastfm_sync
 
@@ -115,7 +123,7 @@ class SettingsState(rx.State, mixin=True):
             self.paths.pop(index)
 
     def toggle_remove(self, field: str):
-        if field in SECRET_FIELDS and self.configured[field]:
+        if field in FORM_SECRETS and self.configured[field]:
             self.removals[field] = not self.removals[field]
 
     async def save(self, form_data: dict):
@@ -126,7 +134,7 @@ class SettingsState(rx.State, mixin=True):
         self.errors = {}
         keys = {
             name: None if self.removals[name] else form_data.get(name, "")
-            for name in SECRET_FIELDS
+            for name in FORM_SECRETS
             if self.removals[name] or form_data.get(name)
         }
         yield rx.call_script(_CLEAR_CREDENTIALS)
@@ -167,10 +175,11 @@ class SettingsState(rx.State, mixin=True):
             """)
 
 
-def build(settings: SettingsService, ui_state: type[UIState]) -> type[SettingsState]:
+def build(settings: SettingsService, ui_state: type[UIState], auth: OwnerAuth) -> type[SettingsState]:
     class BoundSettings(SettingsState, rx.State):
         pass
 
     BoundSettings.settings_service = settings
     BoundSettings.ui_state = ui_state
+    BoundSettings.auth = auth
     return BoundSettings

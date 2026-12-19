@@ -131,7 +131,7 @@ class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
         application = Mock()
         application.synapse_status.return_value = {"running": False}
         with RegistrationContext():
-            ui = build_ui(application, Mock(), job_service)
+            ui = build_ui(application, Mock(), job_service, auth_enabled=False)
             manager = StateManagerMemory()
             token = BaseStateToken(ident="job-poll", cls=ui)
             context = EventContext(token=token.ident, state_manager=manager, enqueue_impl=AsyncMock())

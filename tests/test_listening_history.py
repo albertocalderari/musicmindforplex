@@ -65,3 +65,54 @@ def test_plex_sync_failure_does_not_create_partial_history(tmp_path):
     with pytest.raises(RuntimeError):
         sync_history(plex, str(database), 'Music')
     assert not database.exists()
+
+
+def test_account_tracks_links_shared_catalogue_to_each_users_plays(tmp_path):
+    from musicmind.clients.database import Database
+    from musicmind.clients.database.auth import AuthStore
+    from musicmind.db.schema import init_all
+    from musicmind.models.auth import PlexIdentity, PlexLogin
+
+    database = Database(tmp_path / "musicmind.db")
+    with database.connection() as conn:
+        init_all(conn)
+        conn.execute("INSERT INTO tracks (rating_key, title, play_count) VALUES (?, ?, ?)",
+                     ("1", "Shared song", 99))
+        conn.executemany("""INSERT INTO plex_play_events
+            (server_id, account_id, history_key, timestamp, rating_key) VALUES (?, ?, ?, ?, ?)""", [
+            ("server", 1, "owner-1", 100, "1"),
+            ("server", 1, "owner-2", 110, "1"),
+            ("server", 43, "member-1", 120, "1"),
+            ("other-server", 43, "foreign-1", 130, "1"),
+            ("server", 43, "removed-track", 140, "missing"),
+        ])
+
+    store = AuthStore(database)
+    store.initialize()
+    owner = store.create_session("owner-session", "server",
+                                 PlexLogin(PlexIdentity("42", "owner@example.test", "owner"), True),
+                                 None, 150, 200)
+    member = PlexIdentity("43", "member@example.test", "member")
+    assert store.set_user_access("server", owner, member, "member", True)
+    account = store.create_session("member-session", "server", PlexLogin(member, False), None, 150, 200)
+
+    with database.connection() as conn:
+        tracks = conn.execute("""SELECT account_id, server_id, rating_key, play_count, last_played
+                                 FROM account_tracks ORDER BY account_id""").all()
+        assert tracks == [
+            (owner.account_id, "server", "1", 2, 110),
+            (account.account_id, "server", "1", 1, 120),
+        ]
+        assert conn.execute("SELECT COUNT(*), MAX(play_count) FROM tracks").one() == (1, 99)
+        conn.execute("""INSERT INTO plex_play_events
+            (server_id, account_id, history_key, timestamp, rating_key) VALUES (?, ?, ?, ?, ?)""",
+                     ("server", 43, "member-2", 160, "1"))
+        assert conn.execute("""SELECT play_count, last_played FROM account_tracks
+                               WHERE account_id = ?""", (account.account_id,)).one() == (2, 160)
+
+    store.create_session("second-owner-session", "server",
+                         PlexLogin(PlexIdentity("44", "other-owner@example.test", "other-owner"), True),
+                         None, 150, 200)
+    with database.connection() as conn:
+        # Plex reserves history account 1 for the owner, so reassignment is ambiguous.
+        assert conn.execute("SELECT account_id FROM account_tracks").all() == [(account.account_id,)]

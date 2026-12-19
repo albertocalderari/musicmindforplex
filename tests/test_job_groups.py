@@ -504,7 +504,7 @@ def test_start_stays_inline_and_select_job_resolves_labels():
 async def _start_stays_inline_and_select_job_resolves_labels():
     from musicmind_ui.state import build
 
-    ui = build(Mock(), Mock(), Mock())
+    ui = build(Mock(), Mock(), Mock(), auth_enabled=False)
 
     class State:
         poll_jobs = ui.poll_jobs

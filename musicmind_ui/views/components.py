@@ -34,14 +34,25 @@ def nav(UI):
                                   )
                                     for icon, label, path in entries])
                       for group, entries in admin_groups],
+                    rx.cond(UI.auth_enabled, rx.menu.item(
+                        rx.icon("users", size=16), "Plex users", on_select=rx.redirect("/admin/users"),
+                    )),
                     class_name="nav-admin-menu", align="end", side_offset=8)),
             class_name="nav-links", wrap="wrap"),
-        rx.el.details(
-            rx.el.summary(rx.icon("palette", size=17), rx.text("Appearance"),
-                          rx.icon("chevron-down", size=14)),
-            rx.box(rx.text("Make it yours", class_name="admin-palette-title"),
-                   theme_selector(UI), class_name="admin-palette-content"),
-            class_name="admin-palette nav-appearance"),
+        rx.hstack(
+            rx.el.details(
+                rx.el.summary(rx.icon("palette", size=17), rx.text("Appearance"),
+                              rx.icon("chevron-down", size=14)),
+                rx.box(rx.text("Make it yours", class_name="admin-palette-title"),
+                       theme_selector(UI), class_name="admin-palette-content"),
+                class_name="admin-palette nav-appearance"),
+            # A native form lets the browser follow the logout redirect and discard Reflex state.
+            rx.cond(UI.auth_enabled, rx.html(
+                '<form action="/auth/logout" method="post">'
+                '<button type="submit" class="nav-link nav-sign-out">Sign out</button></form>'
+            )),
+            class_name="nav-actions",
+        ),
         class_name="site-nav",
     )
 

@@ -4,12 +4,15 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import runpy
+from urllib.parse import urlsplit
 
 from musicmind.application.settings import SettingsService
 from musicmind.clients.database import Database
 from musicmind.clients.database.settings import SettingsRepository
 from musicmind.clients.settings_key import SettingsKey
+from musicmind.models.auth import PlexAuthConfig
 from musicmind.models.settings import (
     BootstrapConfig,
     PUBLIC_DEFAULTS,
@@ -156,3 +159,22 @@ def import_legacy(settings: SettingsService, legacy_file, environ, *, check=Fals
         if not values and not secrets:
             return False
         return settings.seed(values, secrets, check=False, if_empty=True)
+
+
+def load_plex_auth() -> PlexAuthConfig | None:
+    origin = os.environ.get("MUSICMIND_PLEX_AUTH_ORIGIN", "").strip()
+    server_id = os.environ.get("MUSICMIND_PLEX_AUTH_SERVER_ID", "").strip()
+    if not origin and not server_id:
+        return None
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", server_id):
+        raise SettingsError("Set MUSICMIND_PLEX_AUTH_SERVER_ID to the Plex server machine identifier.")
+    try:
+        parsed = urlsplit(origin)
+        valid = (parsed.scheme == "https" and parsed.hostname and parsed.port != 0
+                 and parsed.username is None and parsed.path in ("", "/")
+                 and "?" not in origin and "#" not in origin and not any(c.isspace() for c in origin))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SettingsError("Set MUSICMIND_PLEX_AUTH_ORIGIN to the browser-facing HTTPS origin of MusicMind.")
+    return PlexAuthConfig(origin.rstrip("/"), server_id)

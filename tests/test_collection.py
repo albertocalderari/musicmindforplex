@@ -15,7 +15,7 @@ from musicmind_ui.state import build as build_ui
 
 @pytest.fixture
 def UI():
-    return build_ui(Mock(), Mock(), Mock())
+    return build_ui(Mock(), Mock(), Mock(), auth_enabled=False)
 
 
 def test_timeline_gaps_are_not_zero_and_periods_are_ordered():

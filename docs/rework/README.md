@@ -21,3 +21,5 @@ Use the local SQLite data claim on the same node for web, dispatcher and worker 
 A ticket is complete when its tests pass, dependent callers have migrated and its handoff records any unverified runtime behaviour. Cutover is a separate operational action.
 
 [10 · REST contract and final integration](10-rest-api.md) supersedes earlier route naming and method choices.
+
+[11 · Plex sign-in and tenant isolation](11-identity-and-tenancy.md) plans the transition from the current single-owner deployment to multiple Plex users and servers.

@@ -36,6 +36,10 @@ class SQLiteConnection:
         self._connection = connection
 
     @property
+    def sqlalchemy_connection(self):
+        return self._connection
+
+    @property
     def driver(self):
         return self._connection.connection.driver_connection
 

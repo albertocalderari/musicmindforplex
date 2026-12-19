@@ -612,9 +612,11 @@ body, .radix-themes:has(.app-shell) {
 .nav-admin-menu .rt-DropdownMenuItem[data-highlighted] { background: var(--menu-hover) !important; color: var(--menu-ink) !important; }
 .nav-admin-menu .admin-menu-label { padding: .5rem .65rem .3rem; color: var(--menu-muted); font-size: .62rem; font-weight: 700; letter-spacing: .1em; }
 .nav-admin-menu .rt-DropdownMenuSeparator { margin: .4rem .25rem; background: var(--menu-line); }
-.site-nav .nav-appearance { display: block; justify-self: end; }
+.site-nav .nav-actions { justify-self: end; align-items: center; gap: .2rem; }
+.site-nav .nav-appearance { display: block; }
+.nav-sign-out { min-height: 2.75rem; border: 0; background: transparent; font-family: inherit; white-space: nowrap; cursor: pointer; }
 .nav-appearance > summary { white-space: nowrap; color: var(--ink); font-size: .82rem; }
-@media (max-width: 1100px) { .site-nav { grid-template-columns: minmax(0,1fr) auto; } .site-nav .nav-brand { grid-column: 1; grid-row: 1; } .site-nav .nav-appearance { grid-column: 2; grid-row: 1; } .site-nav .nav-links { grid-column: 1 / -1; grid-row: 2; justify-content: center; } }
+@media (max-width: 1100px) { .site-nav { grid-template-columns: minmax(0,1fr) auto; } .site-nav .nav-brand { grid-column: 1; grid-row: 1; } .site-nav .nav-actions { grid-column: 2; grid-row: 1; } .site-nav .nav-links { grid-column: 1 / -1; grid-row: 2; justify-content: center; } }
 /* Keep navigation triggers on one baseline and bound the portaled menu. */
 .site-nav .nav-links { align-items: center; }
 .app-shell .nav-admin-trigger.rt-Button { display: inline-flex; align-items: center; justify-content: center; height: 2.5rem; min-height: 2.5rem; line-height: 1.2; align-self: center; flex: 0 0 auto; }
@@ -865,3 +867,13 @@ body, .radix-themes:has(.app-shell) {
   font: 500 clamp(2rem, 7vw, 3rem)/.95 "New York", Georgia, serif;
   text-shadow: 1px 2px #896d4e;
 }
+
+@media (max-width: 420px) {
+  .nav-actions .nav-appearance summary { gap: .3rem; padding-inline: .4rem; }
+  .nav-sign-out { padding-inline: .4rem; }
+  .nav-actions .nav-appearance summary > svg:last-child { display: none; }
+}
+
+.plex-user-list { margin-top: 1rem; }
+.plex-user-list .track-row { padding-block: .9rem; }
+.plex-user-list .rt-Button, .plex-user-list .rt-SelectTrigger { min-height: 2.75rem; }

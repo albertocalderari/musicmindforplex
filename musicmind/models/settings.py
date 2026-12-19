@@ -18,7 +18,7 @@ PUBLIC_DEFAULTS = {
     "FOR_YOU_MODEL": "gpt-4o-mini",
     "PATH_MAP": {},
 }
-SECRET_FIELDS = ("PLEX_TOKEN", "OPENAI_KEY", "LASTFM_KEY", "ACOUSTID_KEY")
+SECRET_FIELDS = ("PLEX_TOKEN", "OPENAI_KEY", "LASTFM_KEY", "ACOUSTID_KEY", "PLEX_ACCOUNT_TOKEN")
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,7 @@ class RuntimeSettings:
     OPENAI_KEY: str = field(repr=False)
     LASTFM_KEY: str = field(repr=False)
     ACOUSTID_KEY: str = field(repr=False)
+    PLEX_ACCOUNT_TOKEN: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)

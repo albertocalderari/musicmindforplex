@@ -8,7 +8,8 @@ from musicmind.models.errors import InvalidInput
 
 
 _PRIVATE_TABLES = frozenset({
-    SETTINGS_TABLE, "job_claims", "job_events", "job_runs",
+    SETTINGS_TABLE, "job_claims", "job_events", "job_runs", "auth_logins", "auth_sessions", "auth_accounts", "auth_account_grants", "account_tracks",
+    "account_track_ratings",
 })
 _FILE_FUNCTIONS = frozenset({"load_extension", "readfile", "writefile"})
 

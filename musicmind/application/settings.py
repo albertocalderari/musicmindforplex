@@ -167,6 +167,8 @@ class SettingsService:
             raise SettingsConflict()
         validated, errors = _validate_values(values)
         saved = self._secrets(record)
+        if "PLEX_TOKEN" in secrets and "PLEX_ACCOUNT_TOKEN" not in secrets:
+            secrets = {**secrets, "PLEX_ACCOUNT_TOKEN": None}
         updated_secrets = _apply_secrets(saved, secrets, errors)
         updated = {**record.values, **validated}
         if (
