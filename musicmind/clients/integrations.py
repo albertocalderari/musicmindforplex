@@ -10,7 +10,7 @@ from plexapi.server import PlexServer
 import requests
 
 from musicmind.models.errors import IntegrationUnavailable, InvalidInput
-from musicmind.models.settings import RuntimeSettings
+from musicmind.models.settings import RuntimeSettings, SettingsError
 
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,14 @@ class PlexClient:
         if not settings.PLEX_URL or not settings.PLEX_TOKEN:
             raise IntegrationUnavailable("Configure Plex in Settings first.")
         return self.connect(settings.PLEX_URL, settings.PLEX_TOKEN)
+
+    def machine_identifier(self) -> str:
+        try:
+            return self.server(self.settings()).machineIdentifier
+        except (IntegrationUnavailable, PlexApiException, requests.RequestException):
+            raise SettingsError(
+                "Plex sign-in needs a reachable Plex server and valid credentials in MusicMind Settings."
+            ) from None
 
     def list_playlists(self) -> dict:
         settings = self.settings()

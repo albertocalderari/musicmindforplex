@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 @dataclass(frozen=True)
 class PlexAuthConfig:
     origin: str
-    server_id: str
+    server_id: str = ""
 
 
 @dataclass(frozen=True)

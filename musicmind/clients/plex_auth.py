@@ -6,7 +6,7 @@ from urllib.parse import urlencode, urlsplit
 
 from requests import RequestException, Session
 
-from musicmind.models.auth import PlexAuthConfig, PlexConnection, PlexIdentity, PlexLogin
+from musicmind.models.auth import PlexConnection, PlexIdentity, PlexLogin
 
 PLEX_API = "https://plex.tv/api/v2"
 
@@ -20,8 +20,9 @@ class PlexAccessRequired(PlexSignInError):
 
 
 class PlexSignIn:
-    def __init__(self, config: PlexAuthConfig, session_factory: Callable[[], Session]):
-        self.config = config
+    def __init__(self, origin: str, server_id: Callable[[], str], session_factory: Callable[[], Session]):
+        self.origin = origin
+        self.server_id = server_id
         self.session_factory = session_factory
 
     @staticmethod
@@ -48,7 +49,7 @@ class PlexSignIn:
                 raise PlexSignInError("Plex returned an invalid sign-in PIN.")
         except (RequestException, ValueError, TypeError, KeyError):
             raise PlexSignInError("MusicMind could not start Plex sign-in.") from None
-        forward = f"{self.config.origin}/auth/callback?{urlencode({'state': state})}"
+        forward = f"{self.origin}/auth/callback?{urlencode({'state': state})}"
         params = {
             "clientID": client_id, "code": code, "forwardUrl": forward,
             "context[device][product]": "MusicMind",
@@ -71,7 +72,7 @@ class PlexSignIn:
         try:
             with self.session_factory() as session:
                 server = self.request(session, "GET", f"{server_url}/", data["client_id"], token=server_token)
-            if server["MediaContainer"]["machineIdentifier"] != self.config.server_id:
+            if server["MediaContainer"]["machineIdentifier"] != self.server_id():
                 raise PlexSignInError("MusicMind reached a different Plex server.")
         except (RequestException, KeyError, TypeError):
             raise PlexSignInError("MusicMind could not verify the Plex server at that address.") from None
@@ -120,8 +121,9 @@ class PlexSignIn:
                     or not isinstance(email, str) or not email.strip()
                     or not isinstance(username, str) or not username.strip()):
                 raise PlexSignInError("Plex did not identify the signed-in account.")
+            server_id = self.server_id()
             resource = next((item for item in resources
-                             if item["clientIdentifier"] == self.config.server_id
+                             if item["clientIdentifier"] == server_id
                              and "server" in item.get("provides", "").split(",")), None)
         except (RequestException, ValueError, TypeError, KeyError, AttributeError):
             raise PlexSignInError("MusicMind could not verify your Plex sign-in.") from None

@@ -48,7 +48,8 @@ class UsersState(rx.State, mixin=True):
             self.owner = actor.role == "owner"
             plex_users = {}
             try:
-                eligible_users = await asyncio.to_thread(self.directory.users, self.auth.server_id)
+                server_id = await asyncio.to_thread(lambda: self.auth.server_id)
+                eligible_users = await asyncio.to_thread(self.directory.users, server_id)
                 plex_users = {user.account_id: user for user in eligible_users}
                 self.roster_loaded = True
             except PlexDirectoryError as exc:
@@ -99,7 +100,8 @@ class UsersState(rx.State, mixin=True):
             if grant and not row["enabled"]:
                 user = grant.identity
             else:
-                users = await asyncio.to_thread(self.directory.users, self.auth.server_id)
+                server_id = await asyncio.to_thread(lambda: self.auth.server_id)
+                users = await asyncio.to_thread(self.directory.users, server_id)
                 user = next((candidate for candidate in users if candidate.account_id == account_id), None)
                 if user is None:
                     raise PlexDirectoryError("This account no longer has access to the music library.")

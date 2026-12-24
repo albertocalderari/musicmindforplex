@@ -2,20 +2,46 @@
 
 from collections.abc import Callable
 from hashlib import sha256
+import re
 from secrets import token_urlsafe
 
 from musicmind.clients.database.auth import AuthStore
 from musicmind.models.auth import PlexLogin, PlexIdentity
+from musicmind.models.settings import SettingsError
 
 LOGIN_SECONDS = 300
 SESSION_SECONDS = 8 * 60 * 60
 
 
+def initialize_server_binding(store: AuthStore, legacy_id: str, discover: Callable[[], str]):
+    store.initialize()
+    server_id = store.bound_server_id()
+    if server_id is None:
+        legacy_ids = store.legacy_server_ids()
+        if len(legacy_ids) > 1:
+            raise SettingsError("Plex sign-in requires a database associated with one Plex server.")
+        existing_id = next(iter(legacy_ids), "")
+        if legacy_id and existing_id and legacy_id != existing_id:
+            raise SettingsError("The configured Plex server does not match the existing accounts.")
+        candidate = existing_id or legacy_id or discover()
+        if not isinstance(candidate, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", candidate):
+            raise SettingsError("MusicMind could not verify the Plex server machine identifier.")
+        server_id = store.bind_server(candidate)
+        if server_id != candidate:
+            raise SettingsError("The database was already bound to another Plex server.")
+    if legacy_id and server_id != legacy_id:
+        raise SettingsError("The configured Plex server does not match the database binding.")
+
+
 class OwnerAuth:
-    def __init__(self, store: AuthStore, server_id: str, clock: Callable[[], float]):
+    def __init__(self, store: AuthStore, server_id: Callable[[], str], clock: Callable[[], float]):
         self.store = store
-        self.server_id = server_id
+        self._server_id = server_id
         self.clock = clock
+
+    @property
+    def server_id(self):
+        return self._server_id()
 
     @staticmethod
     def digest(value):

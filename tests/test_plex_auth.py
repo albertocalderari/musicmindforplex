@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from musicmind.application.auth import LOGIN_SECONDS, OwnerAuth
+from musicmind.application.auth import LOGIN_SECONDS, OwnerAuth, initialize_server_binding
 from musicmind.clients.database import Database
 from musicmind.clients.database.auth import AuthStore
 from musicmind.clients.plex_auth import PlexSignIn
@@ -33,7 +33,7 @@ def installation(tmp_path):
     ))
     settings.initialize()
     now = [time()]
-    auth = OwnerAuth(store, SERVER, lambda: now[0])
+    auth = OwnerAuth(store, lambda: SERVER, lambda: now[0])
     provider = {"settings": settings, "server_calls": 0, "client_id": None, "exchanges": 0, "token": "fixture-plex-token",
                 "profile": {"id": 42, "email": "owner@example.test", "username": "plex-owner"},
                 "resources": [{"clientIdentifier": SERVER, "owned": True, "provides": "server",
@@ -72,7 +72,7 @@ def installation(tmp_path):
         return Mock(status_code=200, json=Mock(return_value=payload))
 
     upstream.request.side_effect = request
-    plex = PlexSignIn(config, lambda: upstream)
+    plex = PlexSignIn(config.origin, lambda: config.server_id, lambda: upstream)
     app = FastAPI()
     directory = Mock(users=lambda _server: provider.get("shared_users", []))
     provider["directory"] = directory
@@ -187,21 +187,47 @@ def test_expired_and_wrong_browser_transactions_do_not_contact_plex(installation
     assert provider["exchanges"] == 0
 
 
-def test_partial_plex_auth_config_fails_closed(monkeypatch):
+def test_plex_auth_can_start_with_only_an_origin(monkeypatch):
     monkeypatch.setenv("MUSICMIND_PLEX_AUTH_ORIGIN", ORIGIN)
     monkeypatch.delenv("MUSICMIND_PLEX_AUTH_SERVER_ID", raising=False)
-    with pytest.raises(SettingsError, match="machine identifier"):
-        load_plex_auth()
+    assert load_plex_auth() == PlexAuthConfig(ORIGIN)
+
+
+def test_server_binding_survives_restart_and_rejects_another_server(tmp_path):
+    path = tmp_path / "musicmind.sqlite"
+    discover = Mock(return_value=SERVER)
+    initialize_server_binding(AuthStore(Database(path)), "", discover)
+
+    reopened = AuthStore(Database(path))
+    initialize_server_binding(reopened, "", discover)
+    assert reopened.bound_server_id() == SERVER
+    discover.assert_called_once_with()
+    with pytest.raises(SettingsError, match="database binding"):
+        initialize_server_binding(reopened, "another-server", discover)
+
+
+def test_server_binding_reuses_existing_accounts(tmp_path):
+    store = AuthStore(Database(tmp_path / "musicmind.sqlite"))
+    store.initialize()
+    auth = OwnerAuth(store, lambda: SERVER, time)
+    auth.start_session(PlexLogin(PlexIdentity("42", "owner@example.test", "plex-owner"), True), None)
+
+    discover = Mock()
+    initialize_server_binding(store, "", discover)
+    assert store.bound_server_id() == SERVER
+    discover.assert_not_called()
 
 
 def test_reflex_builder_protects_api_legacy_download_and_event_transport(tmp_path, monkeypatch):
     from reflex_base.registry import RegistrationContext
 
+    from musicmind.clients.integrations import PlexClient
     from musicmind.main import build as build_runtime
     from musicmind.models.settings import BootstrapConfig
     from musicmind_ui.musicmind_ui import build as build_reflex
 
-    config = PlexAuthConfig(ORIGIN, SERVER)
+    config = PlexAuthConfig(ORIGIN)
+    monkeypatch.setattr(PlexClient, "machine_identifier", lambda self: SERVER)
     runtime = build_runtime(BootstrapConfig(
         str(tmp_path / "musicmind.sqlite"), tmp_path, tmp_path / "settings.key", generate_key=True,
     ))
@@ -216,7 +242,9 @@ def test_reflex_builder_protects_api_legacy_download_and_event_transport(tmp_pat
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect(event_url, headers={"Origin": ORIGIN, "Upgrade": "websocket"}):
                 pass
-        auth = OwnerAuth(AuthStore(runtime.database), SERVER, time)
+        store = AuthStore(runtime.database)
+        assert store.bound_server_id() == SERVER
+        auth = OwnerAuth(store, store.bound_server_id, time)
         session, _ = auth.start_session(PlexLogin(PlexIdentity("42", "owner@example.test", "plex-owner"), True), None)
         client.cookies.set(SESSION, session)
         assert client.get("/api/v1/genres").status_code == 200
@@ -250,7 +278,7 @@ def test_sign_in_updates_profile_under_the_same_account_id(installation):
 def test_existing_owner_sessions_are_linked_during_idempotent_migration(tmp_path):
     database = Database(tmp_path / "musicmind.sqlite")
     store = AuthStore(database)
-    auth = OwnerAuth(store, SERVER, lambda: 50)
+    auth = OwnerAuth(store, lambda: SERVER, lambda: 50)
     with database.connection() as conn:
         conn.execute("""CREATE TABLE auth_sessions (
             key TEXT PRIMARY KEY, server_id TEXT NOT NULL, subject TEXT NOT NULL, expires REAL NOT NULL)""")
@@ -260,7 +288,7 @@ def test_existing_owner_sessions_are_linked_during_idempotent_migration(tmp_path
     store.initialize()
     store.initialize()
     assert auth.valid("legacy-session")
-    assert not OwnerAuth(store, "another-server", lambda: 50).valid("legacy-session")
+    assert not OwnerAuth(store, lambda: "another-server", lambda: 50).valid("legacy-session")
     with database.connection() as conn:
         migrated = conn.execute("SELECT id, email, plex_username FROM auth_accounts").one()
         assert tuple(migrated) == (1, None, None)

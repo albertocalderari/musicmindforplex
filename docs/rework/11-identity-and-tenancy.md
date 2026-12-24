@@ -10,14 +10,11 @@ The same session protects the web UI, API, downloads and Reflex events. The brow
 
 ### Configuration
 
-Set both variables in the MusicMind web process to enable Plex sign-in. With both unset, the installation continues to use its existing ingress authentication.
+Set `MUSICMIND_PLEX_AUTH_ORIGIN` to the browser-facing HTTPS origin of MusicMind, with no path. With sign-in disabled, the installation continues to use its existing ingress authentication.
 
-| Variable | Value |
-| --- | --- |
-| `MUSICMIND_PLEX_AUTH_ORIGIN` | The browser-facing HTTPS origin of MusicMind, with no path |
-| `MUSICMIND_PLEX_AUTH_SERVER_ID` | The `machineIdentifier` of the Plex Media Server used by MusicMind |
+MusicMind stores the Plex server ID in SQLite. On upgrade it reuses the server ID from existing accounts for a single-server installation. With a fresh database it queries the Plex server configured in Settings using the saved Plex token. Configure that connection before enabling sign-in. Container installs can seed it through the existing Plex URL and token inputs. Once the binding is saved, subsequent starts reuse it. Older installations that still pass `MUSICMIND_PLEX_AUTH_SERVER_ID` can remove the variable after upgrade.
 
-Use the Plex server's `/identity` response to find its machine identifier. Use the identifier returned by Plex Media Server. MusicMind needs neither a Plex password nor an application client secret. Keep ingress Basic Auth for the staging pilot and exclude the callback query from access logs. Check supported API clients before removing Basic Auth.
+Keep ingress Basic Auth for the staging pilot and exclude the callback query from access logs. Check supported API clients before removing Basic Auth.
 
 ### Connect Plex for background jobs
 
@@ -29,11 +26,11 @@ Workers continue using the saved media-server credential after browser sign-out.
 
 Run `uv run pytest -q tests/test_plex_auth.py` for the simulated Plex exchange and checks against the actual MusicMind API and Reflex transport. The test suite needs neither a Plex account nor a running media server.
 
-For a browser test with your Plex owner account, start a local test instance with a fresh database and your real Plex server identifier.
+For a browser test with your Plex owner account, start a local test instance with a fresh database. Set `PLEX_URL` and supply `PLEX_TOKEN` securely in the shell before importing Settings.
 
 ```sh
 export MUSICMIND_DB_PATH="$(mktemp -d)/musicmind.db"
-export MUSICMIND_PLEX_AUTH_SERVER_ID='your-plex-server-machine-identifier'
+uv run musicmind settings import --if-empty
 export MUSICMIND_PLEX_AUTH_ORIGIN='https://localhost'
 export REFLEX_API_URL="$MUSICMIND_PLEX_AUTH_ORIGIN"
 uv run reflex export --no-zip --no-ssr
@@ -75,6 +72,8 @@ The catalogue continues to store one row per track. The private `account_tracks`
 A general-purpose OIDC provider can be added later as a separate identity adapter if it becomes useful. The Plex owner pilot needs no OIDC provider.
 
 ## Database upgrade and legacy ratings
+
+For Helm deployments, use the [release migration settings](../../deploy/README.md#account-migrations).
 
 Take a consistent SQLite backup before upgrading. Use SQLite's backup command for a running database and retain the external Settings key with the backup. All commands below operate on the database selected by `MUSICMIND_DB_PATH`.
 

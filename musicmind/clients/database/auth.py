@@ -47,6 +47,13 @@ sessions = Table(
     Column("expires", Float, nullable=False, index=True),
 )
 
+server_binding = Table(
+    "auth_server_binding", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("server_id", Text, nullable=False),
+    CheckConstraint("id = 1"),
+)
+
 
 class AuthStore:
     def __init__(self, database: Database):
@@ -56,6 +63,20 @@ class AuthStore:
         with self.database.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             upgrade_account_schema(conn)
+            server_binding.create(conn.sqlalchemy_connection, checkfirst=True)
+
+    def bound_server_id(self):
+        with self.database.connection() as conn:
+            return conn.execute(select(server_binding.c.server_id)).scalar_one_or_none()
+
+    def legacy_server_ids(self):
+        with self.database.connection() as conn:
+            return set(conn.execute(select(accounts.c.server_id).distinct()).scalars())
+
+    def bind_server(self, server_id):
+        with self.database.connection() as conn:
+            conn.execute(insert(server_binding).values(id=1, server_id=server_id).on_conflict_do_nothing())
+            return conn.execute(select(server_binding.c.server_id)).scalar_one()
 
     def migrate_accounts(self, *, server_id, owner_plex_id, schema_only, dry_run):
         with self.database.connection() as conn:

@@ -7,10 +7,12 @@ from time import time
 
 import reflex as rx
 from plexapi.myplex import MyPlexAccount
+from plexapi.server import PlexServer
 from requests import Session
 from reflex_components_radix.themes.base import Theme
 
-from musicmind.application.auth import OwnerAuth
+from musicmind.application.auth import OwnerAuth, initialize_server_binding
+from musicmind.clients.integrations import PlexClient
 from musicmind.clients.database.auth import AuthStore
 from musicmind.clients.plex_auth import PlexSignIn
 from musicmind.clients.plex_directory import PlexDirectory
@@ -68,7 +70,8 @@ class MusicMindTheme(Theme):
 def build(runtime: Runtime, *, plex_auth_config: PlexAuthConfig | None = None) -> rx.App:
     ui = build_ui_state(runtime.application, runtime.settings, runtime.jobs, auth_enabled=plex_auth_config is not None)
     auth_store = AuthStore(runtime.database)
-    auth = OwnerAuth(auth_store, plex_auth_config.server_id if plex_auth_config else "", time)
+    server_id = auth_store.bound_server_id if plex_auth_config is not None else lambda: ""
+    auth = OwnerAuth(auth_store, server_id, time)
     settings = build_settings_state(runtime.settings, ui, auth)
     directory = PlexDirectory(runtime.settings.runtime, MyPlexAccount, Session)
     users = build_users_state(auth, directory)
@@ -89,7 +92,7 @@ def build(runtime: Runtime, *, plex_auth_config: PlexAuthConfig | None = None) -
     api = build_http_api(runtime.application)
     transformers = [api]
     if plex_auth_config is not None:
-        install_routes(api, auth, PlexSignIn(plex_auth_config, Session), directory, runtime.settings)
+        install_routes(api, auth, PlexSignIn(plex_auth_config.origin, server_id, Session), directory, runtime.settings)
         transformers.append(partial(protect, auth=auth, origin=plex_auth_config.origin))
 
     application = rx.App(
@@ -101,9 +104,12 @@ def build(runtime: Runtime, *, plex_auth_config: PlexAuthConfig | None = None) -
     )
     application.register_lifespan_task(initialize_database)
     if plex_auth_config is not None:
+        plex = PlexClient(runtime.settings.runtime, partial(PlexServer, timeout=10))
+
         @asynccontextmanager
         async def initialize_auth():
-            await asyncio.to_thread(auth_store.initialize)
+            await asyncio.to_thread(initialize_server_binding, auth_store, plex_auth_config.server_id,
+                                    plex.machine_identifier)
             yield
 
         application.register_lifespan_task(initialize_auth)

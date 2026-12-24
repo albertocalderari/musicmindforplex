@@ -166,7 +166,7 @@ def load_plex_auth() -> PlexAuthConfig | None:
     server_id = os.environ.get("MUSICMIND_PLEX_AUTH_SERVER_ID", "").strip()
     if not origin and not server_id:
         return None
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", server_id):
+    if server_id and not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", server_id):
         raise SettingsError("Set MUSICMIND_PLEX_AUTH_SERVER_ID to the Plex server machine identifier.")
     try:
         parsed = urlsplit(origin)

@@ -123,7 +123,8 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
             return sign_in_problem(request, 400, "invalid_profile", "The profile selection expired. Sign in again.")
         try:
             token = (await run_in_threadpool(settings.key.open, data["home_token"].encode("ascii"))).decode()
-            login = await run_in_threadpool(directory.switch_profile, auth.server_id, token, profile_id, pin)
+            server_id = await run_in_threadpool(lambda: auth.server_id)
+            login = await run_in_threadpool(directory.switch_profile, server_id, token, profile_id, pin)
             if login.identity.account_id != profile_id or login.owns_server != (profile_id == data["owner_id"]):
                 raise PlexDirectoryError("Plex returned a different profile. Sign in again.")
         except (PlexDirectoryError, SettingsError) as exc:
@@ -146,7 +147,8 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
             login, token = await run_in_threadpool(plex.authenticate, data)
             if login.owns_server:
                 try:
-                    users = await run_in_threadpool(directory.users, auth.server_id)
+                    server_id = await run_in_threadpool(lambda: auth.server_id)
+                    users = await run_in_threadpool(directory.users, server_id)
                     home_users = await run_in_threadpool(auth.enabled_home_users, users)
                 except (PlexDirectoryError, SettingsError):
                     home_users = []
@@ -164,7 +166,8 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
                                         secure=True, httponly=True, samesite="lax")
                     return response
             else:
-                users = await run_in_threadpool(directory.users, auth.server_id)
+                server_id = await run_in_threadpool(lambda: auth.server_id)
+                users = await run_in_threadpool(directory.users, server_id)
                 if not any(user.account_id == login.identity.account_id for user in users):
                     raise PlexAccessRequired
         except PlexAccessRequired:
