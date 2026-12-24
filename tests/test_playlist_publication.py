@@ -3,11 +3,14 @@ from unittest.mock import Mock, call
 
 import pytest
 import requests
+from plexapi.audio import Track
 from plexapi.exceptions import BadRequest, NotFound as PlexNotFound
+from plexapi.playlist import Playlist
 
 from musicmind.application.builder import build
 from musicmind.clients.database import Database
 from musicmind.clients.integrations import PlexClient
+from musicmind.db.schema import init_all
 from musicmind.models.errors import IntegrationUnavailable, InvalidInput, NotFound
 
 
@@ -18,6 +21,71 @@ def publication(tmp_path):
     plex = PlexClient(lambda: settings, Mock(return_value=server))
     application = build(Database(tmp_path / "library.db"), plex, Mock(), Mock(), Mock())
     return application, server
+
+
+def test_playlist_order_and_removal_use_entry_ids_for_duplicate_tracks(publication):
+    application, server = publication
+    with application.db.connection() as conn:
+        init_all(conn)
+        conn.executemany("INSERT INTO tracks (rating_key) VALUES (?)", [("1",), ("2",)])
+        conn.executemany("INSERT INTO track_audio_features (rating_key, bpm) VALUES (?, ?)", [("1", 140), ("2", 95)])
+    entries = [
+        SimpleNamespace(playlistItemID=10, ratingKey=1, title="Fast", grandparentTitle="Artist"),
+        SimpleNamespace(playlistItemID=11, ratingKey=3, title="Unknown", grandparentTitle="Artist"),
+        SimpleNamespace(playlistItemID=12, ratingKey=2, title="Slow", grandparentTitle="Artist"),
+        SimpleNamespace(playlistItemID=13, ratingKey=1, title="Fast", grandparentTitle="Artist"),
+    ]
+    playlist = Mock(spec=Playlist, key="/playlists/42", isAudio=True, smart=False, _server=server)
+    playlist.items.return_value = entries
+    server.fetchItem.return_value = playlist
+
+    application.reorder_playlist_by_bpm(42, descending=False)
+    assert server.query.call_args_list == [
+        call("/playlists/42/items/12/move", method=server._session.put),
+        call("/playlists/42/items/13/move?after=10", method=server._session.put),
+    ]
+    server.query.reset_mock()
+
+    application.remove_playlist_track(42, 13)
+    server.query.assert_called_once_with("/playlists/42/items/13", method=server._session.delete)
+
+
+def test_add_playlist_track_is_idempotent_and_smart_playlist_is_read_only(publication):
+    application, server = publication
+    playlist = Mock(spec=Playlist, isAudio=True, smart=False, _server=server)
+    track = Mock(spec=Track, ratingKey=8)
+    playlist.items.side_effect = [[], [track]]
+    server.fetchItem.side_effect = [playlist, track, playlist, playlist]
+
+    application.add_playlist_track(42, 8)
+    application.add_playlist_track(42, 8)
+    playlist.addItems.assert_called_once_with([track])
+
+    playlist.smart = True
+    with pytest.raises(InvalidInput, match="fixed track list"):
+        application.remove_playlist_track(42, 13)
+    server.query.assert_not_called()
+
+
+def test_playlist_suggestions_use_library_tags_and_exclude_existing_tracks(publication):
+    application, server = publication
+    with application.db.connection() as conn:
+        init_all(conn)
+        conn.executemany("INSERT INTO tracks (rating_key, title, artist) VALUES (?, ?, ?)", [
+            ("1", "First", "One"), ("2", "Second", "Two"), ("3", "Match", "Three"), ("4", "Different", "Four"),
+        ])
+        conn.executemany("INSERT INTO track_tags (rating_key, tag) VALUES (?, ?)", [
+            ("1", "jazz"), ("2", "jazz"), ("3", "jazz"), ("4", "pop"),
+        ])
+    playlist = Mock(spec=Playlist, title="Road", summary="", isAudio=True, smart=False)
+    playlist.items.return_value = [
+        SimpleNamespace(playlistItemID=10, ratingKey=1, title="First", grandparentTitle="One"),
+        SimpleNamespace(playlistItemID=11, ratingKey=2, title="Second", grandparentTitle="Two"),
+    ]
+    server.fetchItem.return_value = playlist
+
+    assert [track["rating_key"] for track in application.suggest_playlist_tracks(42)] == ["3"]
+    server.query.assert_not_called()
 
 
 def test_create_returns_plex_key_and_preserves_resolved_track_order(publication):

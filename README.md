@@ -91,8 +91,12 @@ FOR_YOU_ENABLED = True
 FOR_YOU_TIMEZONE = "Europe/London"
 FOR_YOU_TIME = "00:00"
 FOR_YOU_ACCOUNT_ID = 1  # Plex server owner; use your local account ID
-FOR_YOU_MODEL = "gpt-4o-mini"
+FOR_YOU_MODEL = "gpt-6-luna"
 ```
+
+OpenAI requests use the Responses API with low reasoning effort. Existing For You
+settings with the old `gpt-4o-mini` default resolve to `gpt-6-luna`. A custom
+For You model must support the Responses API, low reasoning, and structured output.
 
 The Plex token determines whose playlist is created. Use a token belonging to
 the intended listener and set the matching local account ID for Plex history.

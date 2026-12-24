@@ -40,8 +40,9 @@ def context():
 
 def client_for(choices):
     client = Mock()
-    client.chat.completions.create.return_value.choices = [
-        SimpleNamespace(message=SimpleNamespace(content=json.dumps({"tracks": choices})))]
+    client.responses.create.return_value = SimpleNamespace(
+        status="completed", output=[], output_text=json.dumps({"tracks": choices}),
+    )
     return client
 
 
@@ -69,8 +70,8 @@ def test_context_picks_can_complete_a_playlist_with_personal_picks(context, cont
     uncited = [choice(i) for i in range(1, 31)]
     client = Mock()
     responses = (full[:2],) if context_first else (duplicate, uncited, full[:2])
-    client.chat.completions.create.side_effect = [
-        client_for(choices).chat.completions.create.return_value
+    client.responses.create.side_effect = [
+        client_for(choices).responses.create.return_value
         for choices in responses
     ]
     tracks, fallback, errors = for_you.select(
@@ -81,7 +82,7 @@ def test_context_picks_can_complete_a_playlist_with_personal_picks(context, cont
     assert {track["source_url"] for track in tracks if track["source_url"]} == {
         context["news"][0]["url"], context["events"][0]["url"],
     }
-    assert client.chat.completions.create.call_count == len(responses)
+    assert client.responses.create.call_count == len(responses)
     assert [error["code"] for error in errors] == (
         [] if context_first else ["duplicate_track", "missing_context"]
     )
@@ -166,14 +167,16 @@ def test_model_gets_taste_date_news_events_and_only_owned_candidates(database, c
         pool, profile = for_you.candidates(conn, NOW)
     client = client_for(daily_choices(context))
     result = for_you.choose_tracks(pool, profile, context, client, "test-model")
-    request = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"])
+    request = json.loads(client.responses.create.call_args.kwargs["input"][1]["content"])
     assert request["context"] == context
     assert request["taste"] == profile
     assert len(result) == 30
-    response_format = client.chat.completions.create.call_args.kwargs["response_format"]
+    response_format = client.responses.create.call_args.kwargs["text"]["format"]
+    assert client.responses.create.call_args.kwargs["reasoning"] == {"effort": "low"}
+    assert client.responses.create.call_args.kwargs["store"] is False
     assert response_format["type"] == "json_schema"
-    assert response_format["json_schema"]["strict"] is True
-    array = response_format["json_schema"]["schema"]["properties"]["tracks"]
+    assert response_format["strict"] is True
+    array = response_format["schema"]["properties"]["tracks"]
     assert array["minItems"] == array["maxItems"] == 30
     assert set(array["items"]["properties"]["rating_key"]["enum"]) == {str(t["rating_key"]) for t in pool}
     assert set(array["items"]["properties"]["source_url"]["enum"]) == {
@@ -190,12 +193,12 @@ def test_transient_openai_errors_retry_before_fallback(database, context, monkey
     monkeypatch.setattr(for_you.time, "sleep", Mock())
     monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
     client = client_for(daily_choices(context))
-    valid = client.chat.completions.create.return_value
-    client.chat.completions.create.side_effect = [failure, failure, valid]
+    valid = client.responses.create.return_value
+    client.responses.create.side_effect = [failure, failure, valid]
     result = run_daily(for_you.Settings(database), now=NOW, dry_run=True,
                                plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert not result["fallback"]
-    assert client.chat.completions.create.call_count == 3
+    assert client.responses.create.call_count == 3
     assert [call.args[0] for call in for_you.time.sleep.call_args_list] == [1, 2]
 
 
@@ -210,11 +213,11 @@ def test_openai_retries_are_bounded_and_diagnostics_are_safe(database, context, 
     monkeypatch.setattr(for_you.time, "sleep", Mock())
     monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
     client = Mock()
-    client.chat.completions.create.side_effect = failure
+    client.responses.create.side_effect = failure
     result = run_daily(for_you.Settings(database), now=NOW, dry_run=True,
                                plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert result["fallback"]
-    assert client.chat.completions.create.call_count == attempts
+    assert client.responses.create.call_count == attempts
     assert result["selection_errors"][-1]["http_status"] == status
     assert "PRIVATE_PROVIDER_MESSAGE" not in caplog.text + json.dumps(result)
 
@@ -259,7 +262,7 @@ def test_bad_response_shapes_have_controlled_diagnostics(database, context, cont
     with sqlite3.connect(database) as conn:
         pool, profile = for_you.candidates(conn, NOW)
     client = client_for([])
-    client.chat.completions.create.return_value.choices[0].message.content = content
+    client.responses.create.return_value.output_text = content
     with pytest.raises(for_you.SelectionValidationError) as caught:
         for_you.choose_tracks(pool, profile, context, client, "test-model")
     assert caught.value.code == code
@@ -358,7 +361,7 @@ def test_run_persists_pending_picks_and_retries_without_ai(database, context, mo
     result = run_daily(settings, now=NOW, plex=plex, client=client)
     assert result["status"] == "completed"
     assert [t["rating_key"] for t in result["tracks"]] == [str(i) for i in range(1, 31)]
-    assert client.chat.completions.create.call_count == 1
+    assert client.responses.create.call_count == 1
     plex, _ = fake_plex(range(1, 31))
     run_daily(settings, now=NOW, plex=plex, client=client)
     assert publish.call_count == 2
@@ -369,7 +372,7 @@ def test_dry_run_and_fallback_do_not_publish_or_consume_picks(database, context,
     publish = Mock()
     monkeypatch.setattr(for_you, "publish_playlist", publish)
     client = Mock()
-    client.chat.completions.create.side_effect = RuntimeError("offline")
+    client.responses.create.side_effect = RuntimeError("offline")
     result = run_daily(for_you.Settings(database), now=NOW, dry_run=True,
                                plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert result["status"] == "preview"
@@ -384,16 +387,16 @@ def test_dry_run_and_fallback_do_not_publish_or_consume_picks(database, context,
 def test_invalid_selection_retries_once_with_feedback(database, context, monkeypatch):
     monkeypatch.setattr(for_you, "fetch_context", Mock(return_value=context))
     client = client_for(daily_choices(context))
-    valid = client.chat.completions.create.return_value
-    invalid = client_for([choice(1)] * 30).chat.completions.create.return_value
-    client.chat.completions.create.side_effect = [invalid, valid]
+    valid = client.responses.create.return_value
+    invalid = client_for([choice(1)] * 30).responses.create.return_value
+    client.responses.create.side_effect = [invalid, valid]
     result = run_daily(for_you.Settings(database), now=NOW, dry_run=True,
                                plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert not result["fallback"]
     assert len(result["tracks"]) == 30
     assert result["selection_errors"][0]["code"] == "duplicate_track"
-    assert client.chat.completions.create.call_count == 2
-    retry = client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+    assert client.responses.create.call_count == 2
+    retry = client.responses.create.call_args.kwargs["input"][0]["content"]
     assert "Pick 2 repeats an earlier song" in retry
 
 
@@ -410,7 +413,7 @@ def test_failed_validation_is_saved_without_model_text_or_credentials(database, 
     settings = for_you.Settings(database)
     result = run_daily(settings, now=NOW, plex=Mock(machineIdentifier="server", playlists=Mock(return_value=[])), client=client)
     assert result["fallback"]
-    assert client.chat.completions.create.call_count == 2
+    assert client.responses.create.call_count == 2
     assert [e["code"] for e in result["selection_errors"]] == ["unknown_source", "unknown_source"]
     assert "Pick 1 cited an unknown source" in caplog.text
     assert secret not in caplog.text
@@ -422,7 +425,7 @@ def test_failed_validation_is_saved_without_model_text_or_credentials(database, 
     plex, _ = fake_plex([int(t["rating_key"]) for t in result["tracks"]])
     run_daily(settings, now=NOW, plex=plex, client=client)
     assert publish.call_count == 1
-    assert client.chat.completions.create.call_count == 2
+    assert client.responses.create.call_count == 2
 
 
 @pytest.mark.parametrize("status", ["pending", "completed"])
@@ -485,7 +488,7 @@ def test_refresh_requires_more_than_one_fifth_played(database, context, monkeypa
         assert [str(t.ratingKey) for t in playlist.items()] == [t["rating_key"] for t in result["tracks"]]
     else:
         assert result == {"status": "kept", "day": NOW.date().isoformat()}
-        client.chat.completions.create.assert_not_called()
+        client.responses.create.assert_not_called()
         playlist.addItems.assert_not_called()
 
 
@@ -496,7 +499,7 @@ def test_history_failure_preserves_mix(database):
     client = Mock()
     with pytest.raises(ConnectionError):
         run_daily(for_you.Settings(database), now=NOW, plex=plex, client=client)
-    client.chat.completions.create.assert_not_called()
+    client.responses.create.assert_not_called()
     playlist.addItems.assert_not_called()
 
 
@@ -517,7 +520,7 @@ def test_plays_accumulate_across_daily_checks(database, context, monkeypatch):
     client = client_for(daily_choices(context))
     settings = for_you.Settings(database)
     assert run_daily(settings, now=NOW, plex=plex, client=client)["status"] == "kept"
-    client.chat.completions.create.assert_not_called()
+    client.responses.create.assert_not_called()
 
     later = NOW + timedelta(days=1)
     plays.append(SimpleNamespace(type="track", ratingKey=37, viewedAt=later - timedelta(minutes=5)))
@@ -541,7 +544,7 @@ def test_completed_day_repairs_plex_from_saved_picks(database, deleted):
     client = Mock()
     result = run_daily(for_you.Settings(database), now=NOW, plex=plex, client=client)
     assert result["status"] == "completed"
-    client.chat.completions.create.assert_not_called()
+    client.responses.create.assert_not_called()
     if deleted:
         plex.createPlaylist.assert_called_once()
     else:

@@ -290,7 +290,7 @@ _All context playlists require Last.fm to be configured._
 
 ## AI Genre Enrichment
 
-Running `plex_tag_tracks.py` (or **Tag New Tracks** in Back Office) AI-tags every track in your library with specific subgenre and mood tags using OpenAI gpt-4o-mini.
+Running `plex_tag_tracks.py` (or **Tag New Tracks** in Back Office) AI-tags every track in your library with specific subgenre and mood tags using OpenAI gpt-6-luna.
 
 **These tags are stored in the MusicMind database only. Plex is not touched.**
 
@@ -320,7 +320,7 @@ Most users will want to skip this step and let MusicMind use its own database ta
 Running `tag_instrumentals.py` (or Tag Instrumentals in Back Office) classifies every track as instrumental or vocal using a two-phase approach:
 
 1. **Title heuristics** — instant, free. Detects patterns like "(instrumental)", "(karaoke)", "(no vocals)"
-2. **OpenAI classification** — sends artist + title to gpt-4o-mini for AI classification
+2. **OpenAI classification** — sends artist + title to gpt-6-luna for AI classification
 
 Once classified, you can:
 

@@ -72,7 +72,7 @@ def build(runtime: Runtime, *, plex_auth_config: PlexAuthConfig | None = None) -
     auth_store = AuthStore(runtime.database)
     server_id = auth_store.bound_server_id if plex_auth_config is not None else lambda: ""
     auth = OwnerAuth(auth_store, server_id, time)
-    settings = build_settings_state(runtime.settings, ui, auth)
+    settings = build_settings_state(runtime.settings, ui)
     directory = PlexDirectory(runtime.settings.runtime, MyPlexAccount, Session)
     users = build_users_state(auth, directory)
     appearance = rx.cond(ui.theme == "midnight", "dark", "light")
@@ -99,7 +99,7 @@ def build(runtime: Runtime, *, plex_auth_config: PlexAuthConfig | None = None) -
         api_transformer=transformers,
         toaster=rx.toast.provider(position="bottom-center", rich_colors=False, theme=appearance),
         stylesheets=["/reflex.css"],
-        head_components=[rx.el.script(THEME_BOOTSTRAP)],
+        head_components=[rx.el.script(THEME_BOOTSTRAP), rx.el.script(src="/track-preview.js", defer=True)],
         extra_app_wraps={(20, "Theme"): lambda _stateful: theme},
     )
     application.register_lifespan_task(initialize_database)

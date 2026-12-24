@@ -5,6 +5,15 @@ from pathlib import Path
 from typing import Mapping
 
 
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+
+
+def normalize_openai_model(model: str) -> str:
+    if model in {"gpt-4o-mini", "gpt6-luna"}:
+        return DEFAULT_OPENAI_MODEL
+    return model
+
+
 PUBLIC_DEFAULTS = {
     "PLEX_URL": "",
     "MUSIC_LIB": "Music",
@@ -15,7 +24,7 @@ PUBLIC_DEFAULTS = {
     "FOR_YOU_TIMEZONE": "Europe/London",
     "FOR_YOU_TIME": "00:00",
     "FOR_YOU_ACCOUNT_ID": 1,
-    "FOR_YOU_MODEL": "gpt-4o-mini",
+    "FOR_YOU_MODEL": DEFAULT_OPENAI_MODEL,
     "PATH_MAP": {},
 }
 SECRET_FIELDS = ("PLEX_TOKEN", "OPENAI_KEY", "LASTFM_KEY", "ACOUSTID_KEY", "PLEX_ACCOUNT_TOKEN")

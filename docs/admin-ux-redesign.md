@@ -46,7 +46,7 @@ Present Admin as a calm operational workspace. Prioritize routine synchronizatio
 
 ## Information architecture
 
-Keep the global Playlists, Collection, and conditional Gaps links. Keep Appearance separate from Admin: changing a theme is a personal preference.
+Keep Discover, Manage playlists, Collection, and conditional Gaps in the top menu. Manage playlists opens the playlist editor at `/playlist-audit`. Keep Appearance separate from Admin: changing a theme is a personal preference.
 
 Use **Admin** consistently for both the trigger and page title. Replace the “Back Office”/“A little order in the noise” naming with a direct introduction: “Sync your library, manage metadata, and follow background jobs.”
 
@@ -60,7 +60,6 @@ Admin overview          /admin
 Audio analysis          /admin#synapse
 
 DIAGNOSTICS
-Playlist audit          /playlist-audit
 Database console        /db
 System tests            /tests
 Logs                    /logs

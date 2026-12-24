@@ -12,7 +12,7 @@ Paths below are relative to `/api/v1`. JSON is the default representation.
 | --- | --- |
 | `GET /playlists` | Plex server identifier and a page of audio playlists |
 | `POST /playlists` | 201 with the new playlist key, resolved count and a `Location` header. For You is reserved. Publishing an existing name creates the new playlist before removing earlier copies. If removal could not be confirmed, the response still identifies the new playlist and includes a `warning`. |
-| `GET /playlists/{playlist_key}` | Title, summary and ordered tracks with analysis |
+| `GET /playlists/{playlist_key}` | Title, summary, editability and ordered tracks with Plex track and playlist-entry IDs and analysis |
 | `POST /playlist-previews` | Preview tracks selected by prompt and filters |
 | `POST /listening-date-previews` | Preview based on an ISO calendar date |
 | `POST /similarity-previews` | Preview based on an artist or track |
@@ -20,6 +20,7 @@ Paths below are relative to `/api/v1`. JSON is the default representation.
 | `GET /genres`, `GET /countries` | Catalogue facets and counts |
 | `GET /library/statistics` | Collection totals and rankings. Each of `genre_limit`, `artist_limit` and `country_limit` accepts 1–500 and defaults to 10. |
 | `GET /library/exports/tracks` | UTF-8 CSV download of the complete library |
+| `GET /library/tracks/{track_key}/audio` | Private audio from the configured Plex music library. Supports single byte ranges. MusicMind's player stops playback after 20 seconds. |
 | `POST /library/queries` | Read-only SELECT results. The query parameter `limit` defaults to 100 and accepts 1–1000. Check `truncated` before requesting another page with an ordered SQL query and OFFSET. Configuration and job tables are private. |
 | `POST /library/scans` | 202 after Plex accepts a library scan. Completion is asynchronous. |
 | `GET /library/assertions/{assertion_id}` | Result of a named integrity check |

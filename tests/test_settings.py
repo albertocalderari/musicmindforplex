@@ -211,3 +211,15 @@ def test_database_console_keeps_settings_private(settings):
     with pytest.raises(InvalidInput, match="Only SELECT"):
         application.query({"sql": "UPDATE installation_settings SET encrypted_secrets = NULL"})
     assert service.runtime().PLEX_TOKEN == "console-fixture"
+
+
+def test_existing_linked_plex_credentials_stay_until_token_is_replaced(settings):
+    service, _, _ = settings
+    service.update(0, {"PLEX_URL": "http://plex.local"}, {
+        "PLEX_TOKEN": "server-fixture", "PLEX_ACCOUNT_TOKEN": "account-fixture",
+    })
+    service.update(1, {"MUSIC_LIB": "Music"}, {})
+    assert service.runtime().PLEX_ACCOUNT_TOKEN == "account-fixture"
+    service.update(2, {}, {"PLEX_TOKEN": "replacement-fixture"})
+    assert service.runtime().PLEX_TOKEN == "replacement-fixture"
+    assert not service.runtime().PLEX_ACCOUNT_TOKEN

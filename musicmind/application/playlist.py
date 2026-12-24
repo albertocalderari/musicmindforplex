@@ -6,6 +6,17 @@ from musicmind.clients.integrations import LastFmClient, OpenAIClient
 
 logger = logging.getLogger(__name__)
 
+
+def _estimate_luna_cost(usage):
+    cached_tokens = usage.input_tokens_details.cached_tokens if usage.input_tokens_details else 0
+    input_cost = (usage.input_tokens - cached_tokens) * 0.10 + cached_tokens * 0.01
+    output_cost = usage.output_tokens * 0.50
+    if usage.input_tokens > 272_000:
+        input_cost *= 2
+        output_cost *= 1.5
+    return (input_cost + output_cost) / 1_000_000
+
+
 # --- Tag buckets (added July 2026) ---
 # Built from real tag frequency data + fuzzy-matched/manually-corrected
 # categorization (see MUSICMIND-TAG-BUCKETING-FINAL-v2.md). Three pools:
@@ -1190,14 +1201,12 @@ Note: this example prompt didn't mention a nationality, so country is
 null -- it would only be set to a real code like "DE" for something
 that EXPLICITLY says e.g. "German artists"."""
 
-        response = self.openai.complete(
-            model="gpt-4o-mini",
-            temperature=0,
-            messages=[{"role": "user", "content": user_msg}],
+        response = self.openai.respond(
+            input=[{"role": "user", "content": user_msg}],
         )
         duration_ms = int((time.time() - t_start) * 1000)
 
-        raw = response.choices[0].message.content.strip()
+        raw = response.output_text.strip()
         raw_response = raw
         if raw.startswith("```"):
             raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
@@ -1225,9 +1234,9 @@ that EXPLICITLY says e.g. "German artists"."""
         # ever reached expand_prompt's logging code. Found July 2026 via
         # two real examples ("Dance Dance", "I love humanity") that never
         # appeared in query_log despite real OpenAI spend happening.
-        prompt_tokens = response.usage.prompt_tokens
-        completion_tokens = response.usage.completion_tokens
-        cost_usd = (prompt_tokens * 0.00000015) + (completion_tokens * 0.0000006)
+        prompt_tokens = response.usage.input_tokens
+        completion_tokens = response.usage.output_tokens
+        cost_usd = _estimate_luna_cost(response.usage)
         log_id = self.log_query(
             prompt=prompt,
             intent=result.get("intent"),
@@ -1532,17 +1541,15 @@ Total tags: 8-15, all tightly grouped around your chosen vibes, all from the lis
 Respond ONLY with a flat JSON array of tag strings, using exact spelling from the list above. No explanation."""
 
         t_start = time.time()
-        response = self.openai.complete(
-            model="gpt-4o-mini",
-            temperature=0.4,
-            messages=[
+        response = self.openai.respond(
+            input=[
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": user_msg},
             ],
         )
         duration_ms = int((time.time() - t_start) * 1000)
 
-        raw = response.choices[0].message.content.strip()
+        raw = response.output_text.strip()
         raw_response = raw
 
         if raw.startswith("```"):
@@ -1566,10 +1573,9 @@ Respond ONLY with a flat JSON array of tag strings, using exact spelling from th
         # search_tracks() hasn't run. The caller updates this row with the
         # real count once results exist (the "0 tracks" display bug fixed
         # July 14 already covers this, unchanged here).
-        prompt_tokens = response.usage.prompt_tokens
-        completion_tokens = response.usage.completion_tokens
-        # gpt-4o-mini pricing: $0.15/1M input, $0.60/1M output
-        cost_usd = (prompt_tokens * 0.00000015) + (completion_tokens * 0.0000006)
+        prompt_tokens = response.usage.input_tokens
+        completion_tokens = response.usage.output_tokens
+        cost_usd = _estimate_luna_cost(response.usage)
 
         if log_id is not None:
             # Normal path: self.classify_prompt() already created this row —
@@ -1750,10 +1756,8 @@ Respond ONLY with a flat JSON array of tag strings, using exact spelling from th
 
         today_str = datetime.now().strftime("%Y-%m-%d")
 
-        response = self.openai.complete(
-            model="gpt-4o-mini",
-            temperature=0,
-            messages=[
+        response = self.openai.respond(
+            input=[
                 {
                     "role": "user",
                     "content": f"""Extract a date range from this text. Today's date is {today_str}.
@@ -1766,13 +1770,13 @@ If the text mentions a holiday or relative date (e.g. "New Year's Eve", "my birt
                 }
             ],
         )
-        raw = response.choices[0].message.content.strip()
+        raw = response.output_text.strip()
         if raw.startswith("```"):
             raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
         return json.loads(raw)
 
 
-    def find_similar_by_track(self, seed_rating_key, limit=30, max_per_artist=3):
+    def find_similar_by_track(self, seed_rating_key, limit=30, max_per_artist=3, *, exclude=frozenset()):
         """
     "Based on: <track>" -- finds tracks sharing the most tags with the
     seed, refined by Synapse proximity (close BPM, matching key) as a
@@ -1847,6 +1851,8 @@ If the text mentions a holiday or relative date (e.g. "New Year's Eve", "my birt
             scale,
             dance,
         ) in candidates:
+            if str(rk) in exclude:
+                continue
             score = tag_overlap * 10
             if seed_bpm is not None and bpm is not None:
                 bpm_diff = abs(seed_bpm - bpm)
@@ -1931,10 +1937,8 @@ If the text mentions a holiday or relative date (e.g. "New Year's Eve", "my birt
     AI guessing is used, and only when nothing measured is available.
     """
         try:
-            response = self.openai.complete(
-                model="gpt-4o-mini",
-                temperature=0.3,
-                messages=[
+            response = self.openai.respond(
+                input=[
                     {
                         "role": "user",
                         "content": f"List {count} real musical artists whose sound is genuinely "
@@ -1945,7 +1949,7 @@ If the text mentions a holiday or relative date (e.g. "New Year's Eve", "my birt
             )
             import json
 
-            raw = response.choices[0].message.content.strip()
+            raw = response.output_text.strip()
             if raw.startswith("```"):
                 raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
             return json.loads(raw)

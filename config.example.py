@@ -30,7 +30,7 @@ FOR_YOU_ENABLED = True
 FOR_YOU_TIMEZONE = "Europe/London"
 FOR_YOU_TIME = "00:00"  # Daily generation time in the configured timezone
 FOR_YOU_ACCOUNT_ID = 1  # Plex local account ID; 1 is the server owner
-FOR_YOU_MODEL = "gpt-4o-mini"
+FOR_YOU_MODEL = "gpt-6-luna"
 
 # Optional: translate Plex-reported file paths to local paths.
 # Needed when Plex runs on a different OS or machine than MusicMind

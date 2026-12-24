@@ -40,7 +40,8 @@ def format_bpm(value) -> str:
 
 
 def tracks_for_display(tracks: list[dict]) -> list[dict]:
-    return [{**track, "bpm": round(track["bpm"]) if track.get("bpm") is not None else None}
+    return [{**track, "rating_key": str(track.get("rating_key") or ""),
+             "bpm": round(track["bpm"]) if track.get("bpm") is not None else None}
             for track in tracks]
 
 
@@ -232,6 +233,16 @@ class UIState(rx.State, mixin=True):
     playlist_key: str = ""
     audit: dict = {}
     audit_tracks: list[dict[str, str]] = []
+    loaded_playlist_key: str = ""
+    playlist_track_query: str = ""
+    playlist_track_matches: list[dict[str, str]] = []
+    playlist_showing_suggestions: bool = False
+    playlist_additions: list[dict[str, str]] = []
+    playlist_removals: list[str] = []
+    playlist_bpm_order: str = ""
+    playlist_pending: bool = False
+    playlist_feedback: str = ""
+    playlist_error: str = ""
     guide_text: str = ""
 
     def set_prompt(self, value: str):
@@ -266,6 +277,11 @@ class UIState(rx.State, mixin=True):
 
     def set_playlist_key(self, value: str):
         self.playlist_key = value
+
+    def set_playlist_track_query(self, value: str):
+        self.playlist_track_query = value
+        self.playlist_track_matches = []
+        self.playlist_showing_suggestions = False
 
     def set_resync_artist(self, value: str):
         self.resync_artist = value
@@ -761,30 +777,155 @@ class UIState(rx.State, mixin=True):
         except Exception as exc:
             self.message = _error_message(exc)
 
-    async def audit_load(self):
-        key = self.playlist_key.strip()
-        if not key.isdigit():
-            self.message = "Select a playlist or enter its numeric Plex playlist ID."
-            return
+    async def _load_playlist_audit(self, key: int):
+        self.audit = {}
+        self.audit_tracks = []
+        self.loaded_playlist_key = ""
         try:
-            self.audit = {}
-            self.audit_tracks = []
-            self.audit = await _call(self.application.playlist_audit_data, int(key))
+            self.audit = await _call(self.application.playlist_audit_data, key)
+            self.loaded_playlist_key = str(key)
             self.audit_tracks = [
                 {"number": str(index), "title": track.get("title") or "Untitled",
                  "artist": track.get("artist") or "Unknown artist",
                  "bpm": format_bpm(track.get("bpm")),
+                 "rating_key": str(track.get("rating_key") or ""),
+                 "entry_id": str(track["entry_id"]) if track.get("entry_id") is not None else "",
                  "danceability": str(track["danceability"]) if track.get("danceability") is not None else "—",
                  "voice": f'{track["p_voice"]:.0%}' if track.get("p_voice") is not None else "—",
                  "verdict": track.get("vi_verdict") or "Not analyzed"}
                 for index, track in enumerate(self.audit.get("tracks", []), 1)
             ]
         except Exception as exc:
-            self.message = _error_message(exc)
+            self.playlist_error = self.playlist_error or _error_message(exc)
 
-    async def select_playlist(self, key: str):
-        self.playlist_key = key
+    async def audit_load(self):
+        if self.playlist_has_changes:
+            return
+        key = str(self.playlist_key).strip()
+        self.playlist_feedback = ""
+        self.playlist_error = ""
+        self.playlist_track_query = ""
+        self.playlist_track_matches = []
+        self.playlist_showing_suggestions = False
+        if not key.isascii() or not key.isdecimal() or len(key) > 19 or not 0 < int(key) <= 2**63 - 1:
+            self.playlist_error = "Select a playlist or enter its numeric Plex playlist ID."
+            return
+        await self._load_playlist_audit(int(key))
+
+    async def select_playlist(self, key: str | int):
+        if self.playlist_has_changes:
+            return
+        self.playlist_key = str(key)
         await self.audit_load()
+
+    async def search_playlist_tracks(self):
+        query = self.playlist_track_query.strip()
+        self.playlist_error = ""
+        self.playlist_feedback = ""
+        self.playlist_track_matches = []
+        self.playlist_showing_suggestions = False
+        if len(query) < 2:
+            self.playlist_error = "Enter at least two characters from the track title."
+            return
+        try:
+            results = await _call(self.application.based_on_search, query[:256])
+            self.playlist_track_matches = [
+                {"key": str(track["rating_key"]), "label": track["label"]}
+                for track in results["results"] if track["type"] == "track"
+            ]
+            if not self.playlist_track_matches:
+                self.playlist_feedback = "No matching tracks found."
+        except Exception as exc:
+            self.playlist_error = _error_message(exc)
+
+    async def suggest_playlist_tracks(self, key: str):
+        if not key or key != self.loaded_playlist_key or self.playlist_pending:
+            return
+        self.playlist_error = ""
+        self.playlist_feedback = ""
+        self.playlist_track_query = ""
+        self.playlist_track_matches = []
+        self.playlist_showing_suggestions = True
+        try:
+            tracks = await _call(self.application.suggest_playlist_tracks, int(key))
+            self.playlist_track_matches = [
+                {"key": str(track["rating_key"]),
+                 "label": f"{track['title']} — {track['artist'] or 'Unknown artist'}"}
+                for track in tracks if str(track["rating_key"]) not in self.playlist_rating_keys
+            ]
+            if not self.playlist_track_matches:
+                self.playlist_feedback = "No additional matches found. Try searching by track title."
+        except Exception as exc:
+            self.playlist_error = _error_message(exc)
+
+    def queue_playlist_edit(self, key: str, action: str, entry: str):
+        if self.playlist_pending or key != self.loaded_playlist_key or not self.audit.get("editable"):
+            return
+        self.playlist_error = ""
+        self.playlist_feedback = ""
+        if action == "add" and entry not in self.playlist_rating_keys:
+            self.playlist_additions = [
+                *self.playlist_additions, *[match for match in self.playlist_track_matches if match["key"] == entry]
+            ]
+        elif action == "undo_add":
+            self.playlist_additions = [match for match in self.playlist_additions if match["key"] != entry]
+        elif action == "remove" and entry not in self.playlist_removals:
+            if any(track["entry_id"] == entry and entry for track in self.audit_tracks):
+                self.playlist_removals = [*self.playlist_removals, entry]
+        elif action == "undo_remove":
+            self.playlist_removals = [removed for removed in self.playlist_removals if removed != entry]
+        elif action in ("ascending", "descending"):
+            self.playlist_bpm_order = "" if self.playlist_bpm_order == action else action
+
+    def _clear_playlist_changes(self):
+        self.playlist_additions = []
+        self.playlist_removals = []
+        self.playlist_bpm_order = ""
+
+    async def discard_playlist_changes(self):
+        if self.playlist_pending or not self.playlist_has_changes:
+            return
+        self._clear_playlist_changes()
+        self.playlist_feedback = ""
+        self.playlist_error = ""
+        await self._load_playlist_audit(int(self.loaded_playlist_key))
+
+    async def save_playlist_changes(self, key: str):
+        if (self.playlist_pending or key != self.loaded_playlist_key or not self.audit.get("editable")
+                or not self.playlist_has_changes):
+            return
+        self.playlist_pending = True
+        self.playlist_error = ""
+        self.playlist_feedback = ""
+        yield
+        try:
+            for match in self.playlist_additions:
+                await _call(self.application.add_playlist_track, int(key), int(match["key"]))
+            for entry in self.playlist_removals:
+                await _call(self.application.remove_playlist_track, int(key), int(entry))
+            if self.playlist_bpm_order:
+                await _call(self.application.reorder_playlist_by_bpm, int(key),
+                            descending=self.playlist_bpm_order == "descending")
+        except Exception as exc:
+            self.playlist_error = f"{_error_message(exc)} Some changes may have reached Plex. Retry to finish saving."
+        else:
+            self._clear_playlist_changes()
+            self.playlist_feedback = "Playlist saved to Plex."
+            await self._load_playlist_audit(int(key))
+        finally:
+            self.playlist_pending = False
+
+    @rx.var
+    def playlist_has_changes(self) -> bool:
+        return bool(self.playlist_additions or self.playlist_removals or self.playlist_bpm_order)
+
+    @rx.var
+    def playlist_rating_keys(self) -> list[str]:
+        return [str(track["rating_key"]) for track in self.audit.get("tracks", [])] + self.playlist_added_keys
+
+    @rx.var
+    def playlist_added_keys(self) -> list[str]:
+        return [match["key"] for match in self.playlist_additions]
 
     async def guide_load(self):
         self.guide_text = await asyncio.to_thread(_guide)

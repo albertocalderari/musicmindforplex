@@ -10,6 +10,8 @@ import sys
 import time
 from datetime import datetime
 
+from musicmind.clients.integrations import generate_openai_response
+
 
 _log = logging.getLogger(__name__)
 
@@ -80,10 +82,9 @@ def enrich_batch(batch, client):
         else:
             lines.append(f"{i + 1}. {artist}")
     artist_list = "\n".join(lines)
-    response = client.chat.completions.create(
-        model="gpt-4o-mini",
-        temperature=0.2,
-        messages=[
+    response = generate_openai_response(
+        client,
+        input=[
             {
                 "role": "user",
                 "content": f"""For each musician/artist/band below, return metadata.
@@ -106,7 +107,7 @@ Artists:
             }
         ],
     )
-    raw = response.choices[0].message.content.strip()
+    raw = response.output_text.strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
     return json.loads(raw)

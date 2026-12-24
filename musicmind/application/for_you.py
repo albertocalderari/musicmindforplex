@@ -15,6 +15,7 @@ import openai
 
 from musicmind.clients.daily_context import fetch_context
 from musicmind.clients.daily_playlist import update_daily_playlist
+from musicmind.clients.integrations import generate_openai_response
 from musicmind.models.daily import Settings
 
 
@@ -158,11 +159,11 @@ def candidates(conn, now, account_id=1, server_id=None):
     }
 
 
-def _completion_with_retries(client, **request):
+def _response_with_retries(client, **request):
     """Retry transient API failures, without logging request URLs or bodies."""
     for attempt in range(1, 4):
         try:
-            return client.chat.completions.create(**request)
+            return generate_openai_response(client, **request)
         except (openai.APIConnectionError, openai.APIStatusError) as exc:
             status = getattr(exc, "status_code", None)
             retryable = (isinstance(exc, openai.APIConnectionError)
@@ -185,7 +186,7 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None, track
         f"That pick must cite an exact URL from context.{kind} in source_url."
         for kind in required_context
     )
-    response_format = {"type": "json_schema", "json_schema": {
+    response_format = {"type": "json_schema",
         "name": "for_you_playlist", "strict": True,
         "schema": {"type": "object", "additionalProperties": False, "required": ["tracks"],
                    "properties": {"tracks": {"type": "array", "minItems": track_count,
@@ -196,10 +197,10 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None, track
                                "rating_key": {"type": "string", "enum": [str(t["rating_key"]) for t in pool]},
                                "reason": {"type": "string"},
                                "source_url": {"type": ["string", "null"], "enum": [None, *sorted(sources)]},
-                           }}}}}}}
-    response = _completion_with_retries(client,
-        model=model, response_format=response_format,
-        messages=[{"role": "system", "content": (
+                           }}}}}}
+    response = _response_with_retries(client,
+        model=model, text={"format": response_format},
+        input=[{"role": "system", "content": (
             f"Choose exactly {track_count} different songs for a personal daily For You playlist. "
             "Use only the supplied candidate rating_key values. Include a broad mix of artists. "
             "Personal taste is essential. Across the playlist use today's date, a sourced historical "
@@ -219,13 +220,13 @@ def choose_tracks(pool, profile, context, client, model, *, feedback=None, track
                if feedback else "")
         )}, {"role": "user", "content": json.dumps({"taste": profile, "context": context, "candidates": pool})}],
     )
-    message = response.choices[0].message
-    if getattr(message, "refusal", None):
+    if any(part.type == "refusal" for item in response.output if item.type == "message"
+           for part in item.content):
         raise SelectionValidationError("refused", "The model declined to provide recommendations.")
-    if getattr(response.choices[0], "finish_reason", None) == "length":
+    if response.status == "incomplete" and response.incomplete_details.reason == "max_output_tokens":
         raise SelectionValidationError("truncated", "The model response exceeded its output limit.")
     try:
-        document = json.loads(message.content)
+        document = json.loads(response.output_text)
     except (ValueError, TypeError):
         raise SelectionValidationError("invalid_json", "The model did not return valid JSON.") from None
     if not isinstance(document, dict) or "tracks" not in document:

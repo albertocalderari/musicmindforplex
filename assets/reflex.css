@@ -403,8 +403,7 @@ body, .radix-themes:has(.app-shell) {
   .app-shell { padding: 0 1rem 2rem; }
   .masthead { padding-top: 1.5rem; }
   .site-nav { grid-template-columns: 1fr; gap: .1rem; margin-right: 0; padding: .55rem 1rem .35rem; }
-  .nav-links { justify-content: flex-start; flex-wrap: nowrap; width: 100%; overflow-x: auto; scrollbar-width: none; }
-  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links { width: 100%; }
   .nav-balance { display: none; }
   .nav-link { flex: 0 0 auto; }
   .nav-row { align-items: flex-start; flex-direction: column; gap: 0; }
@@ -580,8 +579,58 @@ body, .radix-themes:has(.app-shell) {
 .audit-table { overflow-x: auto; margin-top: 1rem; }
 .audit-table th { white-space: nowrap; color: var(--muted); font-size: .75rem; }
 .audit-table td { color: var(--ink); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.audit-table .audit-actions-cell { position: sticky; right: 0; width: 1%; background: var(--surface); }
 .audit-summary { max-width: 75ch; color: var(--muted) !important; line-height: 1.6; }
 .audit-caption { color: var(--muted) !important; font-size: .8rem; }
+.audit-table .audit-track-action { margin: 0; flex-shrink: 0; }
+.audit-match-row { width: min(100%, 38rem); gap: .5rem; padding: .15rem 0; }
+.audit-match-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.audit-match-row .audit-match-add { flex-shrink: 0; width: 2.75rem; height: 2.75rem; color: var(--accent); }
+.audit-match-status { min-width: 2.75rem; }
+.panel .audit-match-status p { color: var(--muted); font-size: .82rem; }
+.track-preview-button {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: .5rem;
+  color: var(--accent);
+  background: transparent;
+  cursor: pointer;
+}
+.track-preview-button svg { fill: currentColor; transform: translateX(1px); }
+.track-preview-button:hover, .track-preview-button[aria-pressed="true"] { background: var(--surface-inset); }
+.track-preview-button[aria-pressed="true"] { color: var(--accent-hover); }
+.track-preview-feedback { color: var(--muted); font-size: .85rem; }
+@media (pointer: coarse) { .track-preview-button { width: 2.75rem; height: 2.75rem; } }
+.audit-save-bar {
+  position: sticky;
+  bottom: max(.5rem, env(safe-area-inset-bottom));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .65rem 1.25rem;
+  margin-top: .85rem;
+  padding: .65rem .9rem;
+  border: 1px solid var(--hairline);
+  border-radius: .75rem;
+  background: var(--surface);
+  box-shadow: 0 3px 14px rgb(0 0 0 / .1);
+}
+.audit-save-info { flex: 1 1 12rem; min-width: 0; }
+.audit-save-title { color: var(--ink); font-size: .9rem; font-weight: 650; }
+.audit-save-summary { display: flex; flex-wrap: wrap; gap: .15rem .8rem; font-size: .82rem; }
+.panel .audit-save-summary p { color: var(--muted); }
+.audit-save-actions { display: flex; align-items: center; justify-content: flex-end; gap: .55rem; margin-inline-start: auto; }
+.audit-save-actions button { min-height: 2.75rem; white-space: nowrap; }
+.app-shell .audit-save-actions .audit-save-discard.rt-Button { margin: 0; padding-inline: .65rem; color: var(--muted) !important; }
+.audit-save-error { flex: 1 0 100%; }
+.app-shell .audit-order[aria-pressed="true"] { background: var(--surface-inset); box-shadow: inset 0 0 0 2px var(--accent); }
 .app-shell .nav-admin-trigger.rt-Button { min-height: 2.5rem; margin: 0; padding: .35rem .7rem; color: var(--ink) !important; background: transparent !important; font-size: .88rem; gap: .4rem; box-shadow: none; }
 .app-shell .nav-admin-trigger.rt-Button:hover { background: color-mix(in srgb, var(--ink) 6%, transparent) !important; }
 .nav-admin-menu { min-width: 12rem; }

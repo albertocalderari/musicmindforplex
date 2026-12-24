@@ -9,7 +9,7 @@ from musicmind.application.playlist import PLAYLIST_ORDERS, PlaylistEngine, dete
 from musicmind.clients.database import Database
 from musicmind.clients.database.console import query_catalogue
 from musicmind.clients.database.daily import DailyStore
-from musicmind.clients.integrations import PlexClient
+from musicmind.clients.integrations import PlexClient, playlist_editable
 from musicmind.application.itunes import import_library, sync_ratings_to_plex
 from musicmind.models.errors import IntegrationUnavailable, InvalidInput, NotFound, PlaylistScanFailed
 
@@ -205,6 +205,9 @@ class Application:
 
     def playlists(self) -> dict:
         return self.plex.list_playlists()
+
+    def open_track_audio(self, key: int, byte_range: str):
+        return self.plex.open_track_audio(key, byte_range)
 
     def for_you_last_refreshed(self) -> str:
         completed = DailyStore(self.db).last_completed_at()
@@ -750,7 +753,61 @@ class Application:
         except Exception as exc:
             raise NotFound("Could not load playlist.") from exc
 
-        rating_keys = [str(t.ratingKey) for t in items]
+        return {
+            "title": playlist.title,
+            "summary": playlist.summary or None,
+            "editable": playlist_editable(playlist),
+            "tracks": self._playlist_track_analysis(items),
+        }
+
+    def suggest_playlist_tracks(self, playlist_key: int):
+        tracks = self.playlist_audit_data(playlist_key)["tracks"]
+        keys = list(dict.fromkeys(track["rating_key"] for track in tracks))
+        if not keys:
+            return []
+        seeds = dict.fromkeys((keys[0], keys[len(keys) // 2], keys[-1]))
+        excluded = set(keys)
+        matches = {}
+        for seed in seeds:
+            for track in self.engine.find_similar_by_track(seed, limit=16, exclude=excluded):
+                key = str(track["rating_key"])
+                if key in excluded:
+                    continue
+                previous = matches.get(key)
+                if previous is None or track["score"] > previous["score"]:
+                    matches[key] = track
+        ranked = sorted(matches.values(), key=lambda track: (-track["score"], str(track["rating_key"])))
+        return ranked[:12]
+
+    def add_playlist_track(self, playlist_key: int, rating_key: int):
+        with self.plex.edit_playlist(playlist_key) as playlist:
+            self.plex.add_playlist_track(playlist, rating_key)
+
+    def remove_playlist_track(self, playlist_key: int, entry_id: int):
+        with self.plex.edit_playlist(playlist_key) as playlist:
+            self.plex.remove_playlist_entry(playlist, entry_id)
+
+    def reorder_playlist_by_bpm(self, playlist_key: int, *, descending: bool):
+        with self.plex.edit_playlist(playlist_key) as playlist:
+            tracks = self._playlist_track_analysis(playlist.items())
+            current = [track["entry_id"] for track in tracks]
+            if None in current or len(set(current)) != len(current):
+                raise IntegrationUnavailable("Plex did not return distinct playlist entry IDs.")
+            analyzed = sorted(
+                (track for track in tracks if track["bpm"] is not None),
+                key=lambda track: track["bpm"], reverse=descending,
+            )
+            ordered = [track["entry_id"] for track in analyzed]
+            ordered += [track["entry_id"] for track in tracks if track["bpm"] is None]
+            for index, entry_id in enumerate(ordered):
+                if current[index] != entry_id:
+                    after = ordered[index - 1] if index else None
+                    self.plex.move_playlist_entry(playlist, entry_id, after)
+                    current.remove(entry_id)
+                    current.insert(index, entry_id)
+
+    def _playlist_track_analysis(self, items):
+        rating_keys = list(dict.fromkeys(str(t.ratingKey) for t in items))
 
         with self.db.connection() as conn:
             has_vi_results = (
@@ -791,6 +848,8 @@ class Application:
             row = data_by_key.get(rk)
             tracks_out.append(
                 {
+                    "entry_id": t.playlistItemID,
+                    "rating_key": rk,
                     "title": t.title,
                     "artist": (row[1] if row else t.grandparentTitle) or t.grandparentTitle,
                     "bpm": round(row[2], 1) if row and row[2] is not None else None,
@@ -802,15 +861,7 @@ class Application:
                 }
             )
 
-        return (
-            {
-                "title": playlist.title,
-                "summary": playlist.summary
-                or None,  # the stored prompt, if this playlist was created after this feature shipped
-                "tracks": tracks_out,
-            }
-        )
-
+        return tracks_out
 
     def export_csv(self):
         """

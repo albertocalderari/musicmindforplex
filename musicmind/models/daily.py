@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from musicmind.models.settings import DEFAULT_OPENAI_MODEL
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -7,5 +9,5 @@ class Settings:
     timezone: str = "Europe/London"
     enabled: bool = True
     account_id: int = 1
-    model: str = "gpt-4o-mini"
+    model: str = DEFAULT_OPENAI_MODEL
     library: str = "Music"

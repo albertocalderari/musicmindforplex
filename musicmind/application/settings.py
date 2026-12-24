@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from musicmind.models.settings import (
     PUBLIC_DEFAULTS,
+    normalize_openai_model,
     SECRET_FIELDS,
     RuntimeSettings,
     SettingsConflict,
@@ -56,6 +57,8 @@ def _validate_values(values):
             except ValueError:
                 errors[name] = "Enter an HTTP or HTTPS Plex server URL without credentials or a query."
             value = value.rstrip("/")
+        if name == "FOR_YOU_MODEL":
+            value = normalize_openai_model(value)
         if name in {"MUSIC_LIB", "FOR_YOU_MODEL"} and not value:
             errors[name] = "Enter a value."
         if name == "FOR_YOU_TIME" and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):

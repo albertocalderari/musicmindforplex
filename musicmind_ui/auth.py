@@ -1,5 +1,6 @@
 """Same-origin owner authentication for HTTP and the Reflex event transport."""
 
+import logging
 from functools import partial
 from http.cookies import CookieError, SimpleCookie
 from secrets import token_urlsafe
@@ -20,6 +21,7 @@ from musicmind_ui.http_policy import problem
 SESSION = "__Host-musicmind-session"
 LOGIN = "__Host-musicmind-login"
 HOME = "__Host-musicmind-home"
+log = logging.getLogger(__name__)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -40,9 +42,9 @@ def plex_redirect(auth: OwnerAuth, authorization):
     return response
 
 
-def sign_in_problem(request: Request, status: int, code: str, message: str, *, connect_error=False):
+def sign_in_problem(request: Request, status: int, code: str, message: str):
     if "text/html" in request.headers.get("accept", ""):
-        return render_auth_page(message=message, status=status, connect_error=connect_error)
+        return render_auth_page(message=message, status=status)
     return problem(status, code, message)
 
 
@@ -62,47 +64,23 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
                                    "Plex sign-in is temporarily unavailable. Try again in a moment.")
         return await run_in_threadpool(plex_redirect, auth, authorization)
 
-    @api.post("/auth/connect", include_in_schema=False)
-    async def connect(request: Request):
-        session = request.cookies.get(SESSION)
-        owner = await run_in_threadpool(auth.account, session)
-        if owner is None or owner.role != "owner":
-            return sign_in_problem(request, 403, "owner_required", "Only the Plex owner can connect background jobs.")
+    def refresh_owner_credentials(token: str, client_id: str):
         try:
-            saved = await run_in_threadpool(settings.view)
-            authorization = await run_in_threadpool(plex.authorization)
-        except (PlexSignInError, SettingsError) as exc:
-            return sign_in_problem(request, 503, "plex_connection_failed", str(exc), connect_error=True)
-        authorization.update(
-            connect_session=auth.digest(session), revision=saved.revision, server_url=saved.values["PLEX_URL"],
-        )
-        return await run_in_threadpool(plex_redirect, auth, authorization)
-
-    async def finish_connection(request, data):
-        session = request.cookies.get(SESSION)
-        owner = await run_in_threadpool(auth.account, session)
-        if owner is None or owner.role != "owner" or auth.digest(session) != data["connect_session"]:
-            return sign_in_problem(request, 403, "owner_required", "Start the connection again from the signed-in owner session.")
-        try:
-            connection = await run_in_threadpool(plex.connection, data, owner.plex_account_id)
-            if await run_in_threadpool(auth.account, session) != owner:
-                return sign_in_problem(request, 403, "owner_required", "Your owner session ended. Start the connection again.")
-            await run_in_threadpool(
-                settings.update, data["revision"], {"PLEX_URL": connection.server_url},
+            saved = settings.view()
+            connection = plex.owner_connection(token, client_id, saved.values["PLEX_URL"])
+            settings.update(
+                saved.revision, {"PLEX_URL": connection.server_url},
                 {"PLEX_TOKEN": connection.server_token, "PLEX_ACCOUNT_TOKEN": connection.account_token},
             )
-        except PlexAccessRequired as exc:
-            return sign_in_problem(request, 403, "owner_required", str(exc), connect_error=True)
-        except (PlexSignInError, SettingsError) as exc:
-            return sign_in_problem(request, 409, "plex_connection_failed", str(exc), connect_error=True)
-        response = RedirectResponse("/settings", status_code=303, headers=AUTH_HEADERS)
-        response.delete_cookie(LOGIN, secure=True, httponly=True, samesite="lax")
-        return response
+        except (PlexSignInError, SettingsError):
+            log.warning("Could not refresh saved Plex credentials after owner sign-in.")
 
-    async def finish_sign_in(request, login):
+    async def finish_sign_in(request, login, token, client_id):
         session, account = await run_in_threadpool(auth.start_session, login, request.cookies.get(SESSION))
         if account is None:
             return sign_in_problem(request, 403, "account_disabled", "Ask a MusicMind administrator to enable your account.")
+        if account.role == "owner" and login.owns_server and client_id:
+            await run_in_threadpool(refresh_owner_credentials, token, client_id)
         response = RedirectResponse("/" if account.can_manage_users else "/auth", status_code=303, headers=AUTH_HEADERS)
         response.delete_cookie(LOGIN, secure=True, httponly=True, samesite="lax")
         response.delete_cookie(HOME, secure=True, httponly=True, samesite="lax")
@@ -129,7 +107,7 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
                 raise PlexDirectoryError("Plex returned a different profile. Sign in again.")
         except (PlexDirectoryError, SettingsError) as exc:
             return sign_in_problem(request, 403, "profile_switch_failed", str(exc))
-        return await finish_sign_in(request, login)
+        return await finish_sign_in(request, login, token, data.get("client_id"))
 
     @api.get("/auth/callback", include_in_schema=False)
     async def callback(request: Request):
@@ -142,7 +120,7 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
             return sign_in_problem(request, 400, "invalid_login",
                                    "Sign-in expired or was cancelled. Try signing in again.")
         if "connect_session" in data:
-            return await finish_connection(request, data)
+            return sign_in_problem(request, 410, "connection_retired", "Manage the saved Plex token in Settings.")
         try:
             login, token = await run_in_threadpool(plex.authenticate, data)
             if login.owns_server:
@@ -158,7 +136,7 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
                     sealed = await run_in_threadpool(settings.key.seal, token.encode())
                     browser_key = await run_in_threadpool(auth.start_login, {
                         "state": profile_state, "home_token": sealed.decode("ascii"),
-                        "owner_id": login.identity.account_id, "profiles": [user.account_id for user in profiles],
+                        "owner_id": login.identity.account_id, "client_id": data["client_id"], "profiles": [user.account_id for user in profiles],
                     })
                     response = render_profile_picker(profiles, profile_state)
                     response.delete_cookie(LOGIN, secure=True, httponly=True, samesite="lax")
@@ -177,7 +155,7 @@ def install_routes(api: FastAPI, auth: OwnerAuth, plex: PlexSignIn, directory: P
         except (PlexSignInError, SettingsError):
             return sign_in_problem(request, 400, "invalid_identity",
                                    "MusicMind could not verify your Plex sign-in. Try again.")
-        return await finish_sign_in(request, login)
+        return await finish_sign_in(request, login, token, data["client_id"])
 
     @api.post("/auth/logout", include_in_schema=False)
     async def logout(request: Request):

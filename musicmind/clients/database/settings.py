@@ -8,7 +8,7 @@ import sqlite3
 from sqlalchemy import bindparam, column, func, select, table, update
 
 from musicmind.clients.database import Database
-from musicmind.models.settings import PUBLIC_DEFAULTS, SettingsError
+from musicmind.models.settings import PUBLIC_DEFAULTS, SettingsError, normalize_openai_model
 
 
 SETTINGS_TABLE = "installation_settings"
@@ -57,7 +57,9 @@ class SettingsRepository:
                 .where(_settings.c.id == 1)
             ).fetchone()
         if row is not None:
-            return SettingsRecord(row[0], {**PUBLIC_DEFAULTS, **json.loads(row[1])}, row[2])
+            values = {**PUBLIC_DEFAULTS, **json.loads(row[1])}
+            values["FOR_YOU_MODEL"] = normalize_openai_model(values["FOR_YOU_MODEL"])
+            return SettingsRecord(row[0], values, row[2])
 
     def load(self):
         record = self._load()

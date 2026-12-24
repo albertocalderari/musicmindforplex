@@ -20,7 +20,6 @@ from musicmind_ui.auth import SESSION, install_routes, protect
 
 ORIGIN = "https://musicmind.example.test"
 SERVER = "test-plex-server"
-SERVER_URL = "https://plex.example.test"
 
 
 @pytest.fixture
@@ -34,11 +33,9 @@ def installation(tmp_path):
     settings.initialize()
     now = [time()]
     auth = OwnerAuth(store, lambda: SERVER, lambda: now[0])
-    provider = {"settings": settings, "server_calls": 0, "client_id": None, "exchanges": 0, "token": "fixture-plex-token",
+    provider = {"settings": settings, "client_id": None, "exchanges": 0, "token": "fixture-plex-token",
                 "profile": {"id": 42, "email": "owner@example.test", "username": "plex-owner"},
-                "resources": [{"clientIdentifier": SERVER, "owned": True, "provides": "server",
-                               "accessToken": "fixture-server-token",
-                               "connections": [{"uri": SERVER_URL, "local": True}]}]}
+                "resources": [{"clientIdentifier": SERVER, "owned": True, "provides": "server"}]}
     upstream = Mock()
     upstream.__enter__ = Mock(return_value=upstream)
     upstream.__exit__ = Mock(return_value=False)
@@ -58,10 +55,9 @@ def installation(tmp_path):
                 provider["exchanges"] += 1
                 assert "X-Plex-Token" not in headers
                 payload = {"id": 123, "authToken": provider["token"]}
-            elif url == f"{SERVER_URL}/":
-                assert headers["X-Plex-Token"] == "fixture-server-token"
-                provider["server_calls"] += 1
-                payload = {"MediaContainer": {"machineIdentifier": provider.get("server_identifier", SERVER)}}
+            elif url == "https://plex.example.test/":
+                assert headers["X-Plex-Token"] == provider["resources"][0]["accessToken"]
+                payload = {"MediaContainer": {"machineIdentifier": provider.get("reported_server", SERVER)}}
             else:
                 assert headers["X-Plex-Token"] == provider["token"]
                 if url == "https://plex.tv/api/v2/user":
@@ -100,9 +96,8 @@ def installation(tmp_path):
         yield client, auth, now, provider
 
 
-def start_login(client, provider, *, connect=False):
-    response = (client.post("/auth/connect", headers={"Origin": ORIGIN}) if connect
-                else client.get("/auth/login"))
+def start_login(client, provider):
+    response = client.get("/auth/login")
     assert response.status_code == 303
     redirect = urlsplit(response.headers["location"])
     assert redirect.hostname == "app.plex.tv"
@@ -330,7 +325,6 @@ def test_shared_account_requires_enablement_and_members_cannot_use_admin_routes(
     assert client.get("/api/v1/library").status_code == 200
 
     admin = client.cookies[SESSION]
-    assert client.post("/auth/connect", headers={"Origin": ORIGIN}).status_code == 403
     unrelated = PlexIdentity("44", "other@example.test", "other")
     with pytest.raises(PermissionError):
         auth.set_user_access(admin, unrelated, "admin", True)
@@ -368,60 +362,6 @@ def test_plex_directory_filters_pending_shares_other_servers_and_libraries():
     assert directory.users(SERVER) == [
         PlexIdentity("1", "user1@example.test", "plex1"), PlexIdentity("5", None, "profile5", True),
     ]
-
-
-def test_connect_uses_separate_credentials_and_normal_sign_in_does_not_store_them(installation):
-    client, auth, _, provider = installation
-    settings = provider["settings"]
-    assert client.post("/auth/connect", headers={"Origin": ORIGIN}).status_code == 401
-    state = start_login(client, provider)
-    assert client.get("/auth/callback", params={"state": state}).status_code == 303
-    assert not settings.view().configured["PLEX_TOKEN"]
-    assert 'action="/auth/connect"' not in client.get("/auth").text
-    assert provider["server_calls"] == 0
-    assert client.post("/auth/connect", headers={"Origin": "https://elsewhere.example.test"}).status_code == 403
-
-    state = start_login(client, provider, connect=True)
-    response = client.get("/auth/callback", params={"state": state})
-    assert response.headers["location"] == "/settings"
-    assert provider["server_calls"] == 1
-    runtime = settings.runtime()
-    assert runtime.PLEX_URL == SERVER_URL
-    assert runtime.PLEX_TOKEN == "fixture-server-token"
-    assert runtime.PLEX_ACCOUNT_TOKEN == "fixture-plex-token"
-    assert "fixture-server-token" not in urlsplit(response.headers["location"]).geturl()
-    with auth.store.database.connection() as conn:
-        values = conn.execute("SELECT values_json, encrypted_secrets FROM installation_settings").one()
-    for secret in (b"fixture-server-token", b"fixture-plex-token"):
-        assert secret not in values[0].encode()
-        assert secret not in values[1]
-    assert client.post("/auth/logout", headers={"Origin": ORIGIN}).status_code == 303
-    assert settings.runtime().PLEX_TOKEN == "fixture-server-token"
-    settings.update(settings.view().revision, {}, {"PLEX_TOKEN": None})
-    assert not settings.runtime().PLEX_ACCOUNT_TOKEN
-
-
-@pytest.mark.parametrize("changed", ["owner", "origin", "server", "revision", "session"])
-def test_connect_refuses_changed_owner_server_settings_or_session(installation, changed):
-    client, auth, _, provider = installation
-    settings = provider["settings"]
-    state = start_login(client, provider)
-    assert client.get("/auth/callback", params={"state": state}).status_code == 303
-    if changed == "origin":
-        settings.update(settings.view().revision, {"PLEX_URL": "https://unadvertised.example.test"}, {})
-    state = start_login(client, provider, connect=True)
-    if changed == "owner":
-        provider["profile"]["id"] = 101
-    elif changed == "server":
-        provider["server_identifier"] = "different-server"
-    elif changed == "revision":
-        settings.update(settings.view().revision, {"MUSIC_LIB": "New library"}, {})
-    elif changed == "session":
-        auth.revoke(client.cookies[SESSION])
-    assert client.get("/auth/callback", params={"state": state}).status_code in (403, 409)
-    assert not settings.view().configured["PLEX_TOKEN"]
-    if changed in ("owner", "origin", "session"):
-        assert provider["server_calls"] == 0
 
 
 def test_fresh_owner_login_selects_only_enabled_home_profiles_and_respects_the_pin(installation):
@@ -508,3 +448,21 @@ def test_home_switch_requires_a_token_from_plex_before_accepting_the_profile():
     )
     owner.query.assert_called_with("https://plex.tv/api/home/users/43/switch",
                                    method=upstream.post, params={"pin": "2468"})
+
+
+def test_verified_owner_sign_in_refreshes_credentials_without_a_settings_action(installation):
+    client, _, _, provider = installation
+    settings = provider["settings"]
+    provider["resources"][0].update(accessToken="server-token",
+                                   connections=[{"uri": "https://plex.example.test", "local": True}])
+    state = start_login(client, provider)
+    assert client.get("/auth/callback", params={"state": state}).status_code == 303
+    assert settings.runtime().PLEX_URL == "https://plex.example.test"
+    assert settings.runtime().PLEX_TOKEN == "server-token"
+    assert settings.runtime().PLEX_ACCOUNT_TOKEN == provider["token"]
+
+    provider["reported_server"] = "wrong-server"
+    provider["resources"][0]["accessToken"] = "wrong-token"
+    state = start_login(client, provider)
+    assert client.get("/auth/callback", params={"state": state}).status_code == 303
+    assert settings.runtime().PLEX_TOKEN == "server-token"

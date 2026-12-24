@@ -4,7 +4,7 @@ MusicMind supports sign-in for the owner of a single Plex server and for shared-
 
 ## 1. Sign in as the Plex server owner
 
-MusicMind sends the browser to Plex's hosted sign-in. On return, it checks the one-time PIN with Plex, verifies the account, and requires Plex to list the configured server as a resource owned by that account. MusicMind issues its own revocable session. Ordinary sign-in discards the Plex token after verification. The owner can separately authorize unattended work from Settings. [Plex hosted authentication](https://developer.plex.tv/pms/#section/API-Info/Authenticating-with-Plex) · [Plex resource ownership fields](https://python-plexapi.readthedocs.io/en/latest/modules/myplex.html#plexapi.myplex.MyPlexResource)
+MusicMind sends the browser to Plex's hosted sign-in. On return, it checks the one-time PIN with Plex, verifies the account, and requires Plex to list the configured server as a resource owned by that account. MusicMind issues its own revocable session. Signing in as the verified Plex server owner refreshes the encrypted credentials for background jobs. MusicMind uses a server address advertised by Plex and verifies the server before saving. If verification fails, it keeps the previous credentials. [Plex hosted authentication](https://developer.plex.tv/pms/#section/API-Info/Authenticating-with-Plex) · [Plex resource ownership fields](https://python-plexapi.readthedocs.io/en/latest/modules/myplex.html#plexapi.myplex.MyPlexResource)
 
 The same session protects the web UI, API, downloads and Reflex events. The browser must use HTTPS, and Plex callbacks are tied to the browser that started sign-in. An expired or revoked session also loses access on an open event connection. The web process creates additive SQLite auth tables. Each account is keyed by Plex server and account ID. New sign-ins store the email and Plex username returned by Plex and update them if they change. Existing owner sessions are linked to accounts on upgrade. Their email and username are filled in the next time the owner signs in. Worker pods and the dispatcher use their existing configuration.
 
@@ -15,12 +15,6 @@ Set `MUSICMIND_PLEX_AUTH_ORIGIN` to the browser-facing HTTPS origin of MusicMind
 MusicMind stores the Plex server ID in SQLite. On upgrade it reuses the server ID from existing accounts for a single-server installation. With a fresh database it queries the Plex server configured in Settings using the saved Plex token. Configure that connection before enabling sign-in. Container installs can seed it through the existing Plex URL and token inputs. Once the binding is saved, subsequent starts reuse it. Older installations that still pass `MUSICMIND_PLEX_AUTH_SERVER_ID` can remove the variable after upgrade.
 
 Keep ingress Basic Auth for the staging pilot and exclude the callback query from access logs. Check supported API clients before removing Basic Auth.
-
-### Connect Plex for background jobs
-
-As the verified owner, open **Settings → Connect Plex** and approve access with the same Plex account. MusicMind verifies the selected server and stores separate encrypted credentials for Plex account lookups and media-server jobs. With no saved server URL, it uses an HTTPS address advertised by Plex. If an existing URL is saved, it must match an address advertised by that server.
-
-Workers continue using the saved media-server credential after browser sign-out. Use **Reconnect Plex** if Plex revokes the credential. Removing the saved Plex token clears both linked credentials.
 
 ### Test locally
 
@@ -59,7 +53,7 @@ Open **Admin → Plex users** to see Plex accounts with an accepted share for th
 | Admin | Uses the shared workspace, including Settings and jobs. Can manage members. |
 | Member | Can sign in and manage their session. Personal playlist, history and For You features depend on the isolation work below. |
 
-Regular Plex users sign in directly with their own Plex accounts. For Plex Home, sign in through Plex as the Home owner, then choose an enabled profile in MusicMind. Plex verifies the selected profile and any required PIN. Managed profiles use their Plex display name and can appear without an email address. Connect Plex in Settings first and give the profile access to the configured music library in Plex, then enable it under **Admin → Plex users**. [Plex Home switching](https://support.plex.tv/articles/204232453-fast-user-switching/)
+Regular Plex users sign in directly with their own Plex accounts. For Plex Home, sign in through Plex as the Home owner, then choose an enabled profile in MusicMind. Plex verifies the selected profile and any required PIN. Managed profiles use their Plex display name and can appear without an email address. Configure the Plex owner token in Settings first and give the profile access to the configured music library in Plex, then enable it under **Admin → Plex users**. [Plex Home switching](https://support.plex.tv/articles/204232453-fast-user-switching/)
 
 ## 3. Scope user and server data
 

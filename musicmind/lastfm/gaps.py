@@ -9,6 +9,8 @@ import logging
 import json
 import time
 
+from musicmind.clients.integrations import generate_openai_response
+
 
 _log = logging.getLogger(__name__)
 
@@ -146,10 +148,9 @@ def get_uncategorized(conn, artists):
 
 def categorize_batch(batch, client):
     artist_list = "\n".join(f"{i + 1}. {a[0]}" for i, a in enumerate(batch))
-    response = client.chat.completions.create(
-        model="gpt-4o-mini",
-        temperature=0.2,
-        messages=[
+    response = generate_openai_response(
+        client,
+        input=[
             {
                 "role": "user",
                 "content": f"""Categorize each musician/artist/sound below into exactly one category:
@@ -167,7 +168,7 @@ Artists:
             }
         ],
     )
-    raw = response.choices[0].message.content.strip()
+    raw = response.output_text.strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
     return json.loads(raw)

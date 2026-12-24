@@ -170,28 +170,6 @@ def _form(State):
     )
 
 
-def _plex_connection(State):
-    return rx.cond(
-        State.plex_owner,
-        rx.box(
-            rx.text(
-                rx.cond(State.configured["PLEX_ACCOUNT_TOKEN"],
-                        "Plex is connected for background jobs.",
-                        "Connect Plex so background jobs can run after you sign out."),
-                class_name="settings-help",
-            ),
-            rx.cond(
-                State.configured["PLEX_ACCOUNT_TOKEN"],
-                rx.html('<form action="/auth/connect" method="post">'
-                        '<button type="submit" class="settings-secondary">Reconnect Plex</button></form>'),
-                rx.html('<form action="/auth/connect" method="post">'
-                        '<button type="submit" class="settings-secondary">Connect Plex</button></form>'),
-            ),
-            class_name="settings-section",
-        ),
-    )
-
-
 def settings_page(State, UI):
     return shell(UI,
         "Settings", "",
@@ -201,7 +179,7 @@ def settings_page(State, UI):
             rx.cond(
                 State.loading, rx.text("Loading settings…", role="status"),
                 rx.cond(
-                    State.ready, rx.fragment(_plex_connection(State), _form(State)),
+                    State.ready, _form(State),
                     rx.box(
                         rx.text(State.message, role="status"),
                         rx.button("Retry", on_click=State.load, variant="outline", class_name="settings-secondary"),

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
 MusicMind for Plex - AI Track Tagger
-Sends track metadata to OpenAI gpt-4o-mini and stores rich genre/mood tags.
+Sends track metadata to OpenAI GPT-6 Luna and stores rich genre/mood tags.
 """
 
 import logging
 import json
 import time
+
+from musicmind.clients.integrations import generate_openai_response
 
 
 _log = logging.getLogger(__name__)
@@ -83,13 +85,12 @@ Tracks:
 def tag_batch(conn, batch, client):
     prompt = build_prompt(batch)
 
-    response = client.chat.completions.create(
-        model="gpt-4o-mini",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
+    response = generate_openai_response(
+        client,
+        input=[{"role": "user", "content": prompt}],
     )
 
-    raw = response.choices[0].message.content.strip()
+    raw = response.output_text.strip()
 
     # Strip markdown code fences if present
     if raw.startswith("```"):

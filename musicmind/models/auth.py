@@ -42,7 +42,6 @@ class UserGrant:
     enabled: bool
 
 
-
 @dataclass(frozen=True)
 class PlexConnection:
     server_url: str

@@ -29,6 +29,49 @@ from musicmind_ui.state import _call, build as build_ui
 
 
 class ReflexFrontendTests(unittest.IsolatedAsyncioTestCase):
+    async def test_playlist_audit_accepts_numeric_plex_playlist_ids(self):
+        application = Mock()
+        application.playlist_audit_data.return_value = {"title": "For You", "tracks": []}
+        with RegistrationContext():
+            ui = build_ui(application, Mock(), Mock(), auth_enabled=False)
+            state = ui(_reflex_internal_init=True)
+            await state.select_playlist(42)
+            self.assertEqual(state.playlist_key, "42")
+            self.assertEqual(state.audit["title"], "For You")
+        application.playlist_audit_data.assert_called_once_with(42)
+
+    async def test_playlist_changes_are_staged_until_saved(self):
+        application = Mock()
+        application.playlist_audit_data.return_value = {
+            "title": "Road", "editable": True,
+            "tracks": [{"entry_id": 3, "rating_key": "5", "title": "First"}],
+        }
+        application.based_on_search.return_value = {
+            "results": [{"type": "track", "rating_key": "7", "label": "Second"}],
+        }
+        with RegistrationContext():
+            ui = build_ui(application, Mock(), Mock(), auth_enabled=False)
+            state = ui(_reflex_internal_init=True)
+            await state.select_playlist(42)
+            state.set_playlist_track_query("Second")
+            await state.search_playlist_tracks()
+            state.queue_playlist_edit("42", "add", "7")
+            state.queue_playlist_edit("42", "remove", "3")
+            state.queue_playlist_edit("42", "descending", "")
+            self.assertTrue(state.playlist_has_changes)
+            application.add_playlist_track.assert_not_called()
+            application.remove_playlist_track.assert_not_called()
+            application.reorder_playlist_by_bpm.assert_not_called()
+
+            async for _ in state.save_playlist_changes("42"):
+                pass
+
+            self.assertFalse(state.playlist_has_changes)
+            self.assertEqual(state.playlist_feedback, "Playlist saved to Plex.")
+        application.add_playlist_track.assert_called_once_with(42, 7)
+        application.remove_playlist_track.assert_called_once_with(42, 3)
+        application.reorder_playlist_by_bpm.assert_called_once_with(42, descending=True)
+
     async def test_direct_call_copies_nested_reflex_inputs(self):
         execute = Mock(return_value={})
         proxy = MutableProxy(["Jazz"], object(), "buckets")

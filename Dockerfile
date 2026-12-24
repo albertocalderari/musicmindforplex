@@ -90,11 +90,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Build the Reflex frontend while no credentials are present. At runtime the
 # entrypoint seeds the database settings before starting the single-port ASGI server.
+# Keep npm's download cache off the Docker storage disk during export.
+# Reflex production startup also builds the frontend, so retain node_modules.
 ARG BUILD_VERSION=development
 ARG BUILD_REVISION=unknown
 ENV MUSICMIND_BUILD_VERSION=${BUILD_VERSION}
 ENV MUSICMIND_BUILD_REVISION=${BUILD_REVISION}
-RUN --mount=type=cache,target=/root/.npm \
+RUN --mount=type=tmpfs,target=/root/.npm \
     reflex export --no-zip --no-ssr
 
 # bin/fpcalc is a real, committed binary (statically-linked x86-64

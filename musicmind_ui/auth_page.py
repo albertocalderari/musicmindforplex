@@ -94,8 +94,8 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outlin
 """
 
 
-def render_auth_page(*, signed_in=False, role="", message="", status=200, connect_error=False):
-    title = "Connect Plex" if connect_error else "Your account" if signed_in else "Sign in"
+def render_auth_page(*, signed_in=False, role="", message="", status=200):
+    title = "Your account" if signed_in else "Sign in"
     description = (f"You’re signed in with Plex as {role}." if signed_in
                    else "Use your Plex account to sign in to MusicMind.")
     if message:
@@ -107,8 +107,6 @@ def render_auth_page(*, signed_in=False, role="", message="", status=200, connec
         if signed_in else
         '<a class="auth-primary" href="/auth/login">Sign in with Plex <span aria-hidden="true">↗</span></a>'
     )
-    if connect_error:
-        action = '<a class="auth-primary" href="/settings">Back to Settings</a>'
     return _document(title, description, action, status)
 
 

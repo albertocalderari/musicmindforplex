@@ -7,9 +7,29 @@ from fastapi.testclient import TestClient
 import pytest
 
 from musicmind.application import builder
+from musicmind.clients.integrations import TrackAudio
 from musicmind.models.errors import IntegrationUnavailable, NotFound, PlaylistScanFailed
 from musicmind_ui import http_api, settings_state, state
 from musicmind_ui.http_policy import RequestBudget
+
+
+def test_track_audio_passes_range_and_keeps_plex_headers_private(client, backend):
+    upstream = Mock(status_code=206, headers={
+        "Content-Range": "bytes 0-3/10", "Content-Length": "4", "X-Plex-Token": "private",
+    })
+    upstream.iter_content.return_value = iter([b"test"])
+    backend.open_track_audio.return_value = TrackAudio(upstream, "audio/mpeg")
+
+    response = client.get("/api/v1/library/tracks/42/audio", headers={"Range": "bytes=0-3"})
+
+    backend.open_track_audio.assert_called_once_with(42, "bytes=0-3")
+    assert response.status_code == 206
+    assert response.content == b"test"
+    assert response.headers["Content-Range"] == "bytes 0-3/10"
+    assert response.headers["Content-Type"] == "audio/mpeg"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "X-Plex-Token" not in response.headers
+    upstream.close.assert_called()
 
 
 @pytest.fixture
@@ -48,7 +68,8 @@ def test_builders_require_explicit_dependencies():
 def test_openapi_only_advertises_versioned_operations(client):
     paths = client.get("/openapi.json").json()["paths"]
     assert all(path.startswith("/api/v1/") for path in paths)
-    assert sum(len(methods) for methods in paths.values()) == 18
+    assert sum(len(methods) for methods in paths.values()) == 19
+    assert "get" in paths["/api/v1/library/tracks/{track_key}/audio"]
     assert set(paths["/api/v1/playlists"]) == {"get", "post"}
     assert set(paths["/api/v1/library/scans"]) == {"post"}
     assert set(paths["/api/v1/errors/{source}"]) == {"delete"}

@@ -26,7 +26,7 @@ class PlexDirectory:
         settings = self.settings()
         token = settings.PLEX_ACCOUNT_TOKEN or settings.PLEX_TOKEN
         if not token:
-            raise PlexDirectoryError("Connect Plex in Settings to load users and Home profiles.")
+            raise PlexDirectoryError("Set the Plex owner token in Settings to load users and Home profiles.")
         try:
             account = self.account_factory(token=token, timeout=10)
             if not any(resource.clientIdentifier == server_id and resource.owned
@@ -45,7 +45,7 @@ class PlexDirectory:
                         users.append(PlexIdentity(str(user.id), user.email or None, username, bool(user.home)))
                         break
         except Unauthorized:
-            raise PlexDirectoryError("Plex rejected the saved credentials. Reconnect Plex in Settings.") from None
+            raise PlexDirectoryError("Plex rejected the saved credentials. Replace the saved Plex token in Settings.") from None
         except (PlexApiException, RequestException, ParseError):
             raise PlexDirectoryError("MusicMind could not load the Plex users. Try again.") from None
         return sorted(users, key=lambda user: user.username.casefold())

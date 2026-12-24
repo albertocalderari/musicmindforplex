@@ -58,25 +58,33 @@ class PlexSignIn:
                 "state": state, "pin_id": pin_id, "client_id": client_id}
 
     def authenticate(self, data) -> tuple[PlexLogin, str]:
-        login, account_token, _ = self._exchange(data)
+        login, account_token = self._exchange(data)
         return login, account_token
 
-    def connection(self, data, owner_plex_id: str) -> PlexConnection:
-        login, token, resource = self._exchange(data)
-        if not login.owns_server or login.identity.account_id != owner_plex_id:
-            raise PlexAccessRequired("Reconnect using the Plex owner account currently signed in to MusicMind.")
+    def owner_connection(self, account_token: str, client_id: str, saved_url: str) -> PlexConnection:
+        server_id = self.server_id()
+        try:
+            with self.session_factory() as session:
+                resources = self.request(session, "GET", "https://clients.plex.tv/api/v2/resources",
+                                         client_id, token=account_token, params={"includeHttps": 1})
+            resource = next((r for r in resources if r.get("clientIdentifier") == server_id
+                             and r.get("owned") is True and "server" in r.get("provides", "").split(",")), None)
+        except (RequestException, ValueError, AttributeError, TypeError):
+            raise PlexSignInError("Plex credential refresh could not verify server ownership.") from None
+        if resource is None:
+            raise PlexSignInError("Plex credential refresh could not verify server ownership.")
         server_token = resource.get("accessToken")
         if not isinstance(server_token, str) or not server_token:
             raise PlexSignInError("Plex did not grant access to the configured media server.")
-        server_url = self._server_url(resource.get("connections") or (), data["server_url"])
+        server_url = self._server_url(resource.get("connections") or (), saved_url)
         try:
             with self.session_factory() as session:
-                server = self.request(session, "GET", f"{server_url}/", data["client_id"], token=server_token)
-            if server["MediaContainer"]["machineIdentifier"] != self.server_id():
+                server = self.request(session, "GET", f"{server_url}/", client_id, token=server_token)
+            if server["MediaContainer"]["machineIdentifier"] != server_id:
                 raise PlexSignInError("MusicMind reached a different Plex server.")
         except (RequestException, KeyError, TypeError):
             raise PlexSignInError("MusicMind could not verify the Plex server at that address.") from None
-        return PlexConnection(server_url, server_token, token)
+        return PlexConnection(server_url, server_token, account_token)
 
     @staticmethod
     def _server_url(connections, saved_url):
@@ -98,11 +106,10 @@ class PlexSignIn:
         if saved_url:
             if any(uri == saved_url for uri, _, _ in approved):
                 return saved_url
-            raise PlexSignInError("The saved Plex URL is not advertised by this server. Update it in Settings first.")
         https = [(uri, local) for uri, secure, local in approved if secure]
         if https:
             return max(https, key=lambda item: item[1])[0]
-        raise PlexSignInError("Set a Plex server URL in Settings that matches an advertised address.")
+        raise PlexSignInError("Plex did not advertise a usable server address.")
 
     def _exchange(self, data):
         pin_id, client_id = data["pin_id"], data["client_id"]
@@ -131,4 +138,4 @@ class PlexSignIn:
             raise PlexAccessRequired("Your Plex account does not have access to this server.")
         login = PlexLogin(PlexIdentity(str(account_id), email.strip(), username.strip()),
                           resource.get("owned") is True, account.get("protected") in (True, "1"))
-        return login, token, resource
+        return login, token

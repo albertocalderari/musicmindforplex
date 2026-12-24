@@ -4,11 +4,11 @@ import reflex as rx
 
 
 def nav(UI):
-    links = [("Playlists", "/"), ("Collection", "/stats"), ("Gaps", "/gaps")]
+    links = [("Discover", "/"), ("Manage playlists", "/playlist-audit"), ("Collection", "/stats"), ("Gaps", "/gaps")]
     admin_groups = [
         ("WORKSPACE", [("settings", "Admin overview", "/admin"), ("brain", "Audio analysis", "/admin#synapse"),
                        ("sliders-horizontal", "Settings", "/settings")]),
-        ("DIAGNOSTICS", [("search", "Playlist audit", "/playlist-audit"), ("database", "Database console", "/db"), ("flask-conical", "System tests", "/tests"), ("logs", "Logs", "/logs")]),
+        ("DIAGNOSTICS", [("database", "Database console", "/db"), ("flask-conical", "System tests", "/tests"), ("logs", "Logs", "/logs")]),
         ("HELP", [("book-open", "Guide", "/guide")]),
     ]
     return rx.box(
@@ -77,6 +77,8 @@ def theme_selector(UI):
 def shell(UI, title: str, subtitle: str, *children, show_intro: bool = True):
     return rx.box(
         nav(UI),
+        rx.el.div(class_name="track-preview-feedback", role="status", aria_live="polite",
+                  custom_attrs={"data-preview-feedback": ""}),
         rx.cond(UI.message != "", rx.callout(UI.message, icon="info", class_name="notice")),
         *children,
         rx.text("MusicMind for Plex · Build ", UI.build_version, class_name="footer"),
@@ -119,6 +121,15 @@ BUCKETS = ["New Wave / Post-Punk / Synth", "Psych / Art Rock / Experimental",
            "Chant / Choral / Sacred"]
 
 
+def track_preview_button(rating_key, title):
+    return rx.cond(rating_key != "", rx.el.button(
+        rx.icon("play", size=16, aria_hidden=True),
+        type="button", class_name="track-preview-button",
+        aria_label="Preview " + title, aria_pressed=False, title="Play 20-second preview",
+        custom_attrs={"data-preview-key": rating_key},
+    ))
+
+
 def track_row(track: dict):
     return rx.hstack(rx.box(rx.text(track["artist"], class_name="track-artist"),
                              rx.text(track["title"], class_name="track-title")),
@@ -126,6 +137,7 @@ def track_row(track: dict):
                                        rx.text(round(track.get("bpm").to(float)).to_string(), " BPM", class_name="track-bpm"),
                                        rx.fragment()),
                                rx.text(track.get("year", ""), class_name="track-meta"),
+                               track_preview_button(track.get("rating_key", "").to(str), track["title"].to(str)),
                                class_name="track-facts"),
                      class_name="track-row", justify="between")
 
